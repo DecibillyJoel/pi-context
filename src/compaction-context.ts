@@ -7,7 +7,8 @@ import {
     type SessionBeforeCompactEvent,
     type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
-import { CompactionSummaryType, isFoldableEntry } from "./utils.js";
+import { CompactionSummaryType, SkillMessageType, isFoldableEntry } from "./utils.js";
+import { SkillText } from "./skill.js";
 
 type ReadonlySessionManager = ExtensionContext["sessionManager"];
 type ContextMessage = ContextEvent["messages"][number];
@@ -166,8 +167,14 @@ export function getCompactionContextUsage(sm: ReadonlySessionManager, usage: Con
         (entry.type === "message" && entry.message.role === "assistant" &&
             entry.message.stopReason !== "error" && entry.message.stopReason !== "aborted" &&
             (entry.message.usage.totalTokens || entry.message.usage.input + entry.message.usage.cacheRead + entry.message.usage.cacheWrite) > 0))) return usage;
-    const tokens = getCompactionProjection(sm).reduce((total, entry) =>
-        total + entry.messages.reduce((sum, message) => sum + estimateTokens(message), 0), 0);
+    const projection = getCompactionProjection(sm);
+    const skillVisible = projection.some((entry) => entry.messages.some((message) =>
+        message.role === "custom" && message.customType === SkillMessageType));
+    const injectedSkillTokens = skillVisible || !SkillText ? 0 : estimateTokens({
+        role: "custom", customType: SkillMessageType, content: SkillText, display: false, timestamp: 0,
+    });
+    const tokens = projection.reduce((total, entry) =>
+        total + entry.messages.reduce((sum, message) => sum + estimateTokens(message), 0), injectedSkillTokens);
     return { ...usage, tokens, percent: tokens / usage.contextWindow * 100 };
 }
 

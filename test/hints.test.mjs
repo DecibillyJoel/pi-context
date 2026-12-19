@@ -34,6 +34,15 @@ test("nextHintState sends once when percent crosses several thresholds", () => {
     assert.deepEqual(nextHintState(50, 18, config), { send: true, nextThreshold: 58 });
 });
 
+test("nextHintState finishes quickly for a tiny interval", () => {
+    const config = { enabled: true, intervalPercent: 1e-10, minPercent: 18 };
+    const state = nextHintState(50, 18, config);
+    assert.equal(state.send, true);
+    assert.ok(Number.isFinite(state.nextThreshold));
+    assert.ok(state.nextThreshold > 50);
+    assert.equal(nextHintState(50, 18, { ...config, intervalPercent: 0 }).nextThreshold, Number.POSITIVE_INFINITY);
+});
+
 test("nextHintState rearms below minPercent and never sends when disabled", () => {
     const config = DEFAULT_HINT_CONFIG;
     assert.deepEqual(nextHintState(10, 34, config), { send: false, nextThreshold: 18 });

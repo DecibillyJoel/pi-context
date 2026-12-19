@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import {
     keyText,
     type ExtensionAPI,
@@ -21,13 +20,13 @@ import { CompactionSummaryType, estimateHistoryTokens, formatTokens, formatConte
 import { filterCompactionMessages, filterNativeCompaction, getCompactionContextUsage, getCompactionProjection, isFoldedEntry, type CompactionDetails } from "./compaction-context.js";
 import { DEFAULT_HINT_CONFIG, initialHintThreshold, loadHintConfig, planHint, type HintConfig } from "./hints.js";
 import { registerContextTimeline } from "./timeline.js";
+import { SkillText } from "./skill.js";
 
 export type { CompactionDetails } from "./compaction-context.js";
 
 type ReadonlySessionManager = ExtensionContext["sessionManager"];
 
 const PiContextCustomMessageType = "pi-context";
-const SkillText = readFileSync(new URL("../skills/context-management/SKILL.md", import.meta.url), "utf8").trim();
 
 // Locate the assistant message whose tool call requested compaction. Nested calls
 // (codemode scripts or other tools using ctx.executeTool) get Pi-assigned IDs of
@@ -232,11 +231,13 @@ export default function (pi: ExtensionAPI) {
         hintThreshold = initialHintThreshold(hintConfig);
     });
 
-    pi.on("context", (event, ctx) => {
-        const messages = filterCompactionMessages(ctx.sessionManager, event.messages);
-        const hasLegacySkill = ctx.sessionManager.getBranch().some((entry) =>
-            entry.type === "custom_message" && entry.customType === SkillMessageType);
-        if (hasLegacySkill) return { messages };
+    pi.on("context_with_system", (event, ctx) => {
+        const filtered = filterCompactionMessages(ctx.sessionManager, event.messages);
+        const changed = filtered !== event.messages;
+        const hasLegacySkill = filtered.some((message) =>
+            message.role === "custom" && message.customType === SkillMessageType);
+        if (hasLegacySkill) return changed ? { messages: filtered } : undefined;
+        if (!SkillText) return changed ? { messages: filtered } : undefined;
         const skillMessage = {
             role: "custom" as const,
             customType: SkillMessageType,
@@ -244,7 +245,11 @@ export default function (pi: ExtensionAPI) {
             display: false,
             timestamp: 0,
         };
-        return { messages: [skillMessage, ...messages] };
+        const firstVisible = filtered.findIndex((message) => message.role !== "system");
+        const index = firstVisible < 0 ? filtered.length : firstVisible;
+        return {
+            messages: [...filtered.slice(0, index), skillMessage, ...filtered.slice(index)],
+        };
     });
     pi.on("session_before_compact", (event, ctx) => {
         // Pi checks the threshold before the context hook hides folded history.

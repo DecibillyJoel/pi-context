@@ -49,7 +49,15 @@ export function nextHintState(percent: number, nextThreshold: number, config: Hi
     if (percent < config.minPercent) return { send: false, nextThreshold: config.minPercent };
     if (percent < nextThreshold) return { send: false, nextThreshold };
     let next = nextThreshold;
-    while (next <= percent) next = Math.round((next + config.intervalPercent) * 1e9) / 1e9;
+    if (config.intervalPercent > 0) {
+        const steps = Math.floor((percent - next) / config.intervalPercent + 1e-9) + 1;
+        next = Math.round((next + steps * config.intervalPercent) * 1e9) / 1e9;
+        // A tiny interval can round back to the current percent on the 1e-9 grid.
+        if (!(next > percent)) next = Math.round((percent + Math.max(config.intervalPercent, 1e-9)) * 1e9) / 1e9;
+        if (!(next > percent)) next = percent + config.intervalPercent;
+    } else {
+        next = Number.POSITIVE_INFINITY;
+    }
     return { send: true, nextThreshold: next };
 }
 
