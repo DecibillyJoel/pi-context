@@ -51,6 +51,8 @@ The fork adds context hints. At the end of a turn the extension checks the visib
 
 A committed compaction reports the replaced entries, the tokens, the usage before, and the estimated usage after, in the model-visible summary message. When usage is at or above `minPercent`, the message also states the reduction goal and tells the agent to compact again to an older anchor when the goal is not met. The `context_compact` tool result gives the same target estimate before the fold.
 
+Run `/pi-context` to change hint settings or open the context dashboard. The menu rows are `Dashboard`, `Hints: on/off`, `Hint interval: N%`, `Hint minimum: N%`, `Reset to defaults`, and `Done`. A saved change applies to the current session immediately.
+
 Set the hint values in `settings.json` in the agent directory (`$PI_CODING_AGENT_DIR/settings.json`, or `~/.pi/agent/settings.json`):
 
 ```json
@@ -73,10 +75,10 @@ The hint grid starts at `minPercent` and adds `intervalPercent`. With the defaul
 
 Use checkpoint names ending in `-start`, `-done`, `-pivot`, `-pause`, or `-resume` to declare a task or phase change, keeping the scope prefix consistent within a phase's lifecycle (for example `parser-investigation-start` → `parser-investigation-done`). Other names remain valid ordinary anchors. Timeline displays the parsed phase next to each label, folds hidden intervals with message counts and approximate tokens using Pi's heuristic, marks already-compacted history (it cannot be a compact target), and marks off-path summaries. Interval estimates describe historical content, exclude internal context-management traffic, and are not exact current-model occupancy or reclaimable space.
 
-Open a visual dashboard to inspect context-window usage and token distribution (similar to `claude code /context`).
+Run `/pi-context`, then select `Dashboard`, to inspect context-window usage and token distribution (similar to `claude code /context`).
 
 ```bash
-/context
+/pi-context
 ```
 
 ![](img/context.png)

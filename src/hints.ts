@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { ContextUsage } from "@earendil-works/pi-coding-agent";
 import { formatTokens, HintMessageType } from "./utils.js";
 
@@ -27,16 +28,47 @@ export function normalizeHintConfig(raw: unknown): HintConfig {
     };
 }
 
+/** The pi agent settings file. PI_CODING_AGENT_DIR wins, as it does in pi itself. */
+export function settingsPath(): string {
+    return join(process.env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), ".pi", "agent"), "settings.json");
+}
+
 /** Read `piContext.hints` from the agent settings file. Write no file. */
-export function loadHintConfig(path?: string): HintConfig {
-    const settingsPath = path ??
-        join(process.env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), ".pi", "agent"), "settings.json");
+export function loadHintConfig(path: string = settingsPath()): HintConfig {
     try {
-        const settings = JSON.parse(readFileSync(settingsPath, "utf8")) as { piContext?: { hints?: unknown } } | null;
+        const settings = JSON.parse(readFileSync(path, "utf8")) as { piContext?: { hints?: unknown } } | null;
         return normalizeHintConfig(settings?.piContext?.hints);
     } catch {
         return { ...DEFAULT_HINT_CONFIG };
     }
+}
+
+/** Read the whole settings object, or an empty object when the file is missing. */
+async function readSettings(path: string): Promise<Record<string, unknown>> {
+    let raw: string;
+    try {
+        raw = await readFile(path, "utf8");
+    } catch (error) {
+        if ((error as { code?: unknown }).code === "ENOENT") return {};
+        throw error;
+    }
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("settings.json must contain a JSON object.");
+    }
+    return parsed as Record<string, unknown>;
+}
+
+/** Write `piContext.hints` to settings.json and keep every other key. */
+export async function saveHintConfig(config: HintConfig, path: string = settingsPath()): Promise<void> {
+    const settings = await readSettings(path);
+    const existing = settings.piContext;
+    const piContext = existing && typeof existing === "object" && !Array.isArray(existing)
+        ? { ...(existing as Record<string, unknown>) } : {};
+    piContext.hints = normalizeHintConfig(config);
+    settings.piContext = piContext;
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
 }
 
 export function initialHintThreshold(config: HintConfig): number {

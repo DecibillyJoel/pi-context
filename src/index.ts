@@ -22,6 +22,7 @@ import { CompactionSummaryType, estimateHistoryTokens, formatTokens, formatConte
 import { filterCompactionMessages, filterNativeCompaction, getCompactionContextUsage, getCompactionProjection, isFoldedEntry, type CompactionDetails } from "./compaction-context.js";
 import { DEFAULT_HINT_CONFIG, filterHintMessages, formatPercent, hintReductionGoal, hintText, initialHintThreshold, loadHintConfig, planHint, type HintConfig } from "./hints.js";
 import { registerContextTimeline } from "./timeline.js";
+import { registerContextSettingsCommand } from "./menu.js";
 import { SkillText } from "./skill.js";
 
 export type { CompactionDetails } from "./compaction-context.js";
@@ -342,6 +343,11 @@ export default function (pi: ExtensionAPI) {
             if (args) pi.sendUserMessage(args, { deliverAs: "followUp" });
             else ctx.ui.notify("Agentic Context Management is always enabled.", "info");
         }
+    });
+
+    registerContextSettingsCommand(pi, () => hintConfig, (config) => {
+        hintConfig = config;
+        hintThreshold = initialHintThreshold(hintConfig);
     });
 
     pi.registerMessageRenderer<CompactionDetails>(CompactionSummaryType, (message, { expanded, outputPad }, theme) => {

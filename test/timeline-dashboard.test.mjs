@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import registerContext from "../dist/index.js";
-import registerDashboard from "../dist/context.js";
+import { openContextDashboard } from "../dist/context.js";
 
 for (const params of [{}, { verbose: true }, { limit: 1 }]) {
     test(`timeline displays or estimates retained codemode output (${JSON.stringify(params)})`, async () => {
@@ -35,16 +35,12 @@ for (const params of [{}, { verbose: true }, { limit: 1 }]) {
 
 for (const retained of [false, true]) {
     test(`dashboard counts ${retained ? "retained codemode" : "native tool"} output in Tool Call category`, async () => {
-        const commands = new Map();
-        registerDashboard({
-            registerCommand: (name, definition) => commands.set(name, definition),
-            getActiveTools: () => [], getAllTools: () => [],
-        });
+        const pi = { getActiveTools: () => [], getAllTools: () => [] };
         const content = [{ type: "text", text: "x".repeat(40000) }];
         const entry = retained ? { type: "custom_message", customType: "pi-context-codemode-output", content }
             : { type: "message", message: { role: "toolResult", toolName: "read", content } };
         let rendered;
-        await commands.get("context").handler("", {
+        await openContextDashboard(pi, {
             sessionManager: { getBranch: () => [entry], buildSessionProjection: () => ({ entries: [{ sourceEntry: entry, messages: [{}] }] }) }, getSystemPrompt: () => "",
             getContextUsage: () => ({ tokens: 10000, contextWindow: 20000, percent: 50 }),
             ui: {
