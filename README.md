@@ -47,7 +47,9 @@ If Pi shows “Auto-compaction cancelled” immediately after `context_compact`,
 
 The fork adds skill injection. The extension reads `skills/context-management/SKILL.md` at load time. On the first session start it appends one `pi-context-skill` marker entry. On each request it prepends the skill text before the first user message. The skill text is not part of the session tree. Compaction cannot see or count it. A session with an old `pi-context-skill` custom message does not get a second copy.
 
-The fork adds context hints. At the end of a turn the extension checks the visible context usage. The hint gives the used percent, the token counts, and the three context tools. The hint is hidden and counts as zero history tokens. A turn that commits a compaction sends no hint.
+The fork adds context hints. At the end of a turn the extension checks the visible context usage. The hint gives the used percent, the token counts, and a reduction goal. The reduction goal is `30% + usage / 2`. The goal is the share of the current context to remove. For example, at 20% usage the goal is 40%, so the target usage is 12%. The wording follows the usage: soft below 20%, imperative from 20% to 40%, and strong above 40%. The hint is wrapped in `<context-reminder>` tags. When a new hint appears, older hints stay in the session file but leave the model request. The extension also sends a hint after a `context_checkpoint` name that ends in `-done`, when usage is at or above `minPercent`. A hint is hidden and counts as zero history tokens. A turn that commits a compaction sends no hint.
+
+A committed compaction reports the replaced entries, the tokens, the usage before, and the estimated usage after, in the model-visible summary message. When usage is at or above `minPercent`, the message also states the reduction goal and tells the agent to compact again to an older anchor when the goal is not met. The `context_compact` tool result gives the same target estimate before the fold.
 
 Set the hint values in `settings.json` in the agent directory (`$PI_CODING_AGENT_DIR/settings.json`, or `~/.pi/agent/settings.json`):
 
@@ -56,16 +58,16 @@ Set the hint values in `settings.json` in the agent directory (`$PI_CODING_AGENT
   "piContext": {
     "hints": {
       "enabled": true,
-      "intervalPercent": 8,
+      "intervalPercent": 12,
       "minPercent": 18
     }
   }
 }
 ```
 
-Default values are `enabled: true`, `intervalPercent: 8`, and `minPercent: 18`. A missing or invalid value uses the default. `intervalPercent` must be greater than 0 and at most 100. `minPercent` must be from 0 to 100.
+Default values are `enabled: true`, `intervalPercent: 12`, and `minPercent: 18`. A missing or invalid value uses the default. `intervalPercent` must be greater than 0 and at most 100. `minPercent` must be from 0 to 100.
 
-The hint grid starts at `minPercent` and adds `intervalPercent`. With the defaults, hints send at 18%, then 26%, 34%, 42%, and so on. A jump across several grid points sends one hint. The threshold resets to `minPercent` when usage falls below `minPercent`, on session start, and after compaction. `enabled: false` stops hints. Skill injection still runs.
+The hint grid starts at `minPercent` and adds `intervalPercent`. With the defaults, hints send at 18%, then 30%, 42%, 54%, and so on. A jump across several grid points sends one hint. The threshold resets to `minPercent` when usage falls below `minPercent`, on session start, and after compaction. `enabled: false` stops hints. Skill injection still runs.
 
 ### Checkpoint naming and timeline estimates
 

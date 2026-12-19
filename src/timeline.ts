@@ -15,6 +15,9 @@ export function registerContextTimeline(pi: ExtensionAPI) {
         name: "context_timeline",
         label: "Context Timeline",
         description: ContextTimelineDescription,
+        promptGuidelines: [
+            "Use context_timeline before context_compact to choose a target from the visible history structure rather than memory.",
+        ],
         parameters: ContextTimelineParams,
         async execute(_id, params: Static<typeof ContextTimelineParams>, _signal, _onUpdate, ctx) {
             const sm = ctx.sessionManager;

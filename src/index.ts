@@ -1,7 +1,9 @@
 import {
     keyText,
+    type ContextUsage,
     type ExtensionAPI,
     type ExtensionContext,
+    type ProjectedSessionEntry,
     type SessionBoundaryDraft,
     type SessionEntry,
     type SessionTreeNode,
@@ -16,9 +18,9 @@ import {
     type ToolResultMessage,
 } from "@earendil-works/pi-ai";
 import { Box, Text } from "@earendil-works/pi-tui";
-import { CompactionSummaryType, estimateHistoryTokens, formatTokens, formatContextUsage, HintMessageType, isContextTool as isInternal, isFoldableEntry, SkillMessageType } from "./utils.js";
+import { CompactionSummaryType, estimateHistoryTokens, formatTokens, formatContextUsage, HintMessageType, isContextTool as isInternal, isFoldableEntry, parseCheckpointPhase, SkillMessageType } from "./utils.js";
 import { filterCompactionMessages, filterNativeCompaction, getCompactionContextUsage, getCompactionProjection, isFoldedEntry, type CompactionDetails } from "./compaction-context.js";
-import { DEFAULT_HINT_CONFIG, initialHintThreshold, loadHintConfig, planHint, type HintConfig } from "./hints.js";
+import { DEFAULT_HINT_CONFIG, filterHintMessages, formatPercent, hintReductionGoal, hintText, initialHintThreshold, loadHintConfig, planHint, type HintConfig } from "./hints.js";
 import { registerContextTimeline } from "./timeline.js";
 import { SkillText } from "./skill.js";
 
@@ -98,9 +100,9 @@ const locateContextTarget = (sm: ReadonlySessionManager, targetId: string, root:
     return { projection, index };
 };
 
-const ContextCompactDescription = "Compact the conversation after an earlier checkpoint or history node into a summarized continuation. The selected target is where the continuation starts; the summary must restore the useful state from the compacted path after that target. This changes conversation history only; it does not modify or roll back disk files or external systems.";
+const ContextCompactDescription = "Compact the conversation after an earlier checkpoint or history node into a summarized continuation. The selected target is where the continuation starts; the summary must restore the useful state from the compacted path after that target. Every entry after the target leaves the model context, so an anchor near the head removes little. Use root, or the oldest checkpoint whose state the summary can carry, when the context must drop a lot. This changes conversation history only; it does not modify or roll back disk files or external systems.";
 const ContextCompactParams = Type.Object({
-    target: Type.String({ description: "Checkpoint name, history node ID, or root to use as the starting point for the summarized continuation." }),
+    target: Type.String({ description: "Checkpoint name, history node ID, or root to use as the starting point for the summarized continuation. Every entry after this point leaves the model context. An anchor near the head removes little. Use root or the oldest usable checkpoint when the context must drop a lot." }),
     summary: Type.String({ description: "Handoff summary injected into the summarized continuation. Restore current task/state, decisions/constraints, important external side effects (changed files, processes, browser/tickets/remote state), validation status, source anchors/evidence/open questions likely needed soon, and explicit next step. Do not rely on backupCheckpoint for details needed in the next phase." }),
     backupCheckpoint: Type.Optional(Type.String({ description: "Optional checkpoint name to label the current conversation state before compacting. This is only a recovery pointer; the summary must still contain the state needed to continue." })),
 });
@@ -130,19 +132,14 @@ const isManagementResult = (result: ToolResultMessage) => {
 
 const truncate = (text: string, max: number) => text.length > max ? `${text.slice(0, max)}…` : text;
 
-/**
- * Record one compact range at the end of the requesting step. turn_end runs after
- * every result is persisted and before steering or the next request. The context
- * hook applies the range on each request, keeping tool calls and results paired.
- */
-const planCompaction = (
-    sm: ReadonlySessionManager,
-    request: PendingCompactRequest,
-    event: Pick<TurnEndEvent, "message" | "toolResults">,
-): { entries: SessionBoundaryDraft[]; details: CompactionDetails } | { error: string } => {
-    const { projection, index: targetIndex, reason } = locateContextTarget(sm, request.targetId, request.root);
-    if (reason) return { error: "the target is no longer in the current conversation." };
+interface FoldSelection {
+    folded: SessionEntry[];
+    keptCalls: Set<string>;
+    keepToolResultsOf?: string;
+}
 
+/** Collect the entries after a target that a compaction removes, in context order. */
+const collectFold = (projection: ProjectedSessionEntry[], targetIndex: number): FoldSelection => {
     // Keep results answering calls of the last assistant message at or before the target.
     const keptCalls = new Set<string>();
     let keepToolResultsOf: string | undefined;
@@ -162,6 +159,77 @@ const planCompaction = (
             keptCalls.has(sourceEntry.message.toolCallId)) return [];
         return [sourceEntry];
     });
+    return { folded, keptCalls, keepToolResultsOf };
+};
+
+/** Estimated usage after a fold. The summary adds a small amount that this ignores. */
+const usageAfterFold = (usage: ContextUsage | undefined, foldedTokens: number) => {
+    if (usage?.tokens == null || !Number.isFinite(usage.tokens) || !usage.contextWindow) return undefined;
+    const tokens = Math.max(0, usage.tokens - foldedTokens);
+    return { tokens, percent: tokens / usage.contextWindow * 100 };
+};
+
+const removedShare = (usage: ContextUsage | undefined, foldedTokens: number): number | undefined =>
+    usage?.tokens != null && usage.tokens > 0 && foldedTokens >= 0 ? foldedTokens / usage.tokens * 100 : undefined;
+
+/** Model-visible result of a compact request, before the fold at turn_end. */
+const compactStartText = (
+    target: string, folded: number, foldedTokens: number, usage: ContextUsage | undefined, minPercent: number,
+): string => {
+    let text = `compact start: target '${target}' replaces ${folded} entries (~${formatTokens(foldedTokens)} tokens).`;
+    if (usage?.percent == null || !Number.isFinite(usage.percent)) return text;
+    const tokens = usage.tokens != null ? ` (${formatTokens(usage.tokens)} of ${formatTokens(usage.contextWindow)} tokens)` : "";
+    text += ` Context usage now: ${usage.percent.toFixed(1)}%${tokens}.`;
+    const after = usageAfterFold(usage, foldedTokens);
+    if (after) text += ` Estimated context after compaction: ${after.percent.toFixed(1)}% (~${formatTokens(after.tokens)} tokens).`;
+    const removed = removedShare(usage, foldedTokens);
+    if (removed != null && usage.percent >= minPercent) {
+        const { reduction } = hintReductionGoal(usage.percent);
+        text += removed >= reduction
+            ? ` This target meets the reduction goal of ${formatPercent(reduction)}.`
+            : ` This target removes about ${formatPercent(removed)}, below the goal of ${formatPercent(reduction)}.` +
+                " After this step, call context_compact again to an older anchor or root to remove more.";
+    }
+    return text;
+};
+
+/** Model-visible outcome of a committed compaction, before the handoff summary. */
+const compactOutcomeText = (
+    usage: ContextUsage | undefined, folded: number, foldedTokens: number, minPercent: number,
+): string => {
+    let text = `The summary replaced ${folded} entries (~${formatTokens(foldedTokens)} tokens).`;
+    if (usage?.percent == null || !Number.isFinite(usage.percent)) return text;
+    text += ` Context usage before: ${formatContextUsage(usage, true)}.`;
+    const after = usageAfterFold(usage, foldedTokens);
+    if (after) text += ` Estimated context after: ~${after.percent.toFixed(1)}%.`;
+    const removed = removedShare(usage, foldedTokens);
+    if (removed != null && usage.percent >= minPercent) {
+        const { reduction } = hintReductionGoal(usage.percent);
+        text += removed >= reduction
+            ? ` This meets the reduction goal of ${formatPercent(reduction)}.`
+            : ` This removes about ${formatPercent(removed)}, below the goal of ${formatPercent(reduction)}.` +
+                " Run context_timeline, then call context_compact again to an older anchor or root to remove more.";
+    }
+    return text;
+};
+
+/**
+ * Record one compact range at the end of the requesting step. turn_end runs after
+ * every result is persisted and before steering or the next request. The context
+ * hook applies the range on each request, keeping tool calls and results paired.
+ */
+const planCompaction = (
+    sm: ReadonlySessionManager,
+    request: PendingCompactRequest,
+    event: Pick<TurnEndEvent, "message" | "toolResults">,
+    usage: ContextUsage | undefined,
+    minPercent: number,
+): { entries: SessionBoundaryDraft[]; details: CompactionDetails } | { error: string } => {
+    const { projection, index: targetIndex, reason } = locateContextTarget(sm, request.targetId, request.root);
+    if (reason) return { error: "the target is no longer in the current conversation." };
+
+    const { folded, keptCalls, keepToolResultsOf } = collectFold(projection, targetIndex);
+    const foldedTokens = folded.reduce((sum, entry) => sum + estimateHistoryTokens(entry), 0);
 
     const calls = new Map<string, ToolCall>();
     if (event.message.role === "assistant") {
@@ -175,9 +243,10 @@ const planCompaction = (
         return `[${result.toolName}${args}]${result.isError ? " (error)" : ""}`;
     };
     const backup = request.backupCheckpoint ? ` (backup checkpoint: ${request.backupCheckpoint})` : "";
+    const outcome = compactOutcomeText(usage, folded.length, foldedTokens, minPercent);
     const content: (TextContent | ImageContent)[] = [{
         type: "text",
-        text: `context_compact complete. Your previous conversation after ${request.target} was summarized${backup}. Read the handoff summary to understand your new state.\n\n${request.summary}`,
+        text: `context_compact complete. Your previous conversation after ${request.target} was summarized${backup}. ${outcome} Read the handoff summary to understand your new state.\n\n${request.summary}`,
     }];
     if (retained.length) {
         content.push({ type: "text", text: "\n\nOutput from tool calls that already completed together with context_compact. Do not rerun their completed operations. The handoff summary above covers earlier history, not this output." });
@@ -190,7 +259,7 @@ const planCompaction = (
     const details: CompactionDetails = {
         target: request.target, targetId: request.targetId, requestEntryId: request.requestEntryId,
         summary: request.summary, folded: folded.length,
-        foldedTokens: folded.reduce((sum, entry) => sum + estimateHistoryTokens(entry), 0),
+        foldedTokens,
         retained: retained.length, backupCheckpoint: request.backupCheckpoint,
         range: {
             afterId: request.root ? null : request.targetId,
@@ -210,6 +279,7 @@ export default function (pi: ExtensionAPI) {
     let pendingCompact: PendingCompactRequest | null = null;
     let hintConfig: HintConfig = DEFAULT_HINT_CONFIG;
     let hintThreshold = initialHintThreshold(hintConfig);
+    let milestonePending = false;
 
     const notice = (text: string): SessionBoundaryDraft => ({
         type: "custom_message", customType: PiContextCustomMessageType, content: text, display: false,
@@ -217,11 +287,13 @@ export default function (pi: ExtensionAPI) {
 
     pi.on("session_shutdown", () => {
         pendingCompact = null;
+        milestonePending = false;
     });
 
     pi.on("session_start", (_event, ctx) => {
         hintConfig = loadHintConfig();
         hintThreshold = initialHintThreshold(hintConfig);
+        milestonePending = false;
         const hasSkill = ctx.sessionManager.getBranch().some((entry) =>
             (entry.type === "custom" || entry.type === "custom_message") && entry.customType === SkillMessageType);
         if (!hasSkill) pi.appendEntry(SkillMessageType, { version: 1 });
@@ -232,7 +304,7 @@ export default function (pi: ExtensionAPI) {
     });
 
     pi.on("context_with_system", (event, ctx) => {
-        const filtered = filterCompactionMessages(ctx.sessionManager, event.messages);
+        const filtered = filterHintMessages(filterCompactionMessages(ctx.sessionManager, event.messages));
         const changed = filtered !== event.messages;
         const hasLegacySkill = filtered.some((message) =>
             message.role === "custom" && message.customType === SkillMessageType);
@@ -293,6 +365,9 @@ export default function (pi: ExtensionAPI) {
         name: "context_checkpoint",
         label: "Context Checkpoint",
         description: ContextCheckpointDescription,
+        promptGuidelines: [
+            "Name phase boundaries with context_checkpoint using <scope>-start and <scope>-done. Use context_timeline to find a checkpoint before choosing it as a context_compact target.",
+        ],
         parameters: ContextCheckpointParams,
         async execute(_id, params: Static<typeof ContextCheckpointParams>, _signal, _onUpdate, ctx) {
             const sm = ctx.sessionManager;
@@ -321,6 +396,7 @@ export default function (pi: ExtensionAPI) {
             }
 
             pi.setLabel(id, params.name);
+            if (parseCheckpointPhase(params.name)?.phase === "done") milestonePending = true;
             return {
                 content: [{
                     type: "text",
@@ -337,6 +413,9 @@ export default function (pi: ExtensionAPI) {
         name: "context_compact",
         label: "Context Compact",
         description: ContextCompactDescription,
+        promptGuidelines: [
+            "Use context_timeline before context_compact, then choose the oldest anchor whose state the summary can carry. context_compact removes every entry after its target, so a recent anchor removes little. When a context hint gives a reduction goal or the user asks to reduce context, check the reported usage and call context_compact again to an older anchor or root if the goal is not met.",
+        ],
         parameters: ContextCompactParams,
         async execute(toolCallId, params: Static<typeof ContextCompactParams>, _signal, _onUpdate, ctx) {
             const sm = ctx.sessionManager;
@@ -361,17 +440,21 @@ export default function (pi: ExtensionAPI) {
             }
             // Folded targets would also drop the summary that covers them; targets before
             // Pi's native kept range lost their prefix. Both share one remedy and wording.
-            if (locateContextTarget(sm, targetId, root).reason) {
+            const located = locateContextTarget(sm, targetId, root);
+            if (located.reason) {
                 throw new Error(`context_compact: target ${params.target} is inside history that was already compacted; choose a later checkpoint from context_timeline or root.`);
             }
             // Validate now so the label cannot fail or duplicate a name after folding.
             const backupError = params.backupCheckpoint ? checkpointNameError(sm, params.backupCheckpoint) : undefined;
             if (backupError) throw new Error(`context_compact: backupCheckpoint: ${backupError}`);
+            const { folded } = collectFold(located.projection, located.index);
+            const foldedTokens = folded.reduce((sum, entry) => sum + estimateHistoryTokens(entry), 0);
+            const usage = getCompactionContextUsage(sm, ctx.getContextUsage());
             pendingCompact = { ...params, targetId, root, requestEntryId };
             return {
                 content: [{
                     type: "text",
-                    text: "compact start",
+                    text: compactStartText(params.target, folded.length, foldedTokens, usage, hintConfig.minPercent),
                 }],
                 details: {},
             };
@@ -381,6 +464,8 @@ export default function (pi: ExtensionAPI) {
     pi.on("turn_end", async (event, ctx) => {
         const request = pendingCompact;
         pendingCompact = null;
+        const milestone = milestonePending;
+        milestonePending = false;
         const entries: SessionBoundaryDraft[] = [];
         const cancel = (reason: string, retry = true) => {
             ctx.ui.notify(`context_compact cancelled: ${reason}`, "warning");
@@ -393,8 +478,9 @@ export default function (pi: ExtensionAPI) {
             // A tool step interrupted by the user still reports a completed assistant message.
             else if (ctx.signal?.aborted || event.outcome !== "completed") cancel("the request was interrupted.", false);
             else {
-                const usageBefore = formatContextUsage(getCompactionContextUsage(ctx.sessionManager, ctx.getContextUsage()));
-                const plan = planCompaction(ctx.sessionManager, request, event);
+                const usage = getCompactionContextUsage(ctx.sessionManager, ctx.getContextUsage());
+                const usageBefore = formatContextUsage(usage);
+                const plan = planCompaction(ctx.sessionManager, request, event, usage, hintConfig.minPercent);
                 if ("error" in plan) cancel(plan.error);
                 else {
                     if (request.backupCheckpoint) {
@@ -412,10 +498,15 @@ export default function (pi: ExtensionAPI) {
                 }
             }
         }
-        const hint = planHint(getCompactionContextUsage(ctx.sessionManager, ctx.getContextUsage()), hintThreshold, hintConfig);
+        const usage = getCompactionContextUsage(ctx.sessionManager, ctx.getContextUsage());
+        const hint = planHint(usage, hintThreshold, hintConfig);
         hintThreshold = hint.nextThreshold;
-        if (hint.send && hint.text) {
-            entries.push({ type: "custom_message", customType: HintMessageType, content: hint.text, display: false });
+        let hintBody = hint.send ? hint.text : undefined;
+        if (!hintBody && milestone && hintConfig.enabled && usage?.percent != null && usage.percent >= hintConfig.minPercent) {
+            hintBody = hintText(usage);
+        }
+        if (hintBody) {
+            entries.push({ type: "custom_message", customType: HintMessageType, content: hintBody, display: false });
         }
         if (!entries.length) return;
         return { entries: [...event.entries, ...entries] };

@@ -107,6 +107,10 @@ const hintEntries = (sm) => sm.getBranch().filter((entry) => entry.type === "cus
 // The faux provider counts the prompt tokens and the uncached prompt suffix, so
 // about two made-up tokens follow each added character.
 async function runAtPercent(h, percent, reply = "ok") {
+    return runAtPercentWith(h, percent, [h.reply(reply)], reply.length);
+}
+
+async function runAtPercentWith(h, percent, responses, outputChars = 0) {
     const window = h.session.getContextUsage().contextWindow;
     const target = window * percent / 100;
     const branch = h.sm.getBranch();
@@ -122,9 +126,9 @@ async function runAtPercent(h, percent, reply = "ok") {
         if (entry.type === "custom_message") addedChars += textOf(entry.content).length + 5 + 2;
         else if (entry.type === "message" && entry.message.role === "user") addedChars += textOf(entry.message.content).length + 5 + 2;
     }
-    const outputTokens = Math.ceil(reply.length / 4);
+    const outputTokens = Math.ceil(outputChars / 4);
     const chars = Math.max(0, Math.round(2 * (target - promptTokens - outputTokens) - addedChars - 7));
-    await h.run("x".repeat(chars), [h.reply(reply)]);
+    await h.run("x".repeat(chars), responses);
     return h.session.getContextUsage();
 }
 
@@ -693,8 +697,74 @@ test("skill text stays first after a pi-context fold", { timeout: 10000 }, async
     } finally { await h.dispose(); }
 });
 
+test("context_compact reports the measured fold and a below-goal target", { timeout: 25000 }, async () => {
+    const h = await createHarness();
+    try {
+        await h.run("first", [h.reply("TARGET answer")]);
+        h.label("phase-start");
+        await runAtPercent(h, 45);
+        h.label("recent-start");
+        await h.run("small", [
+            h.reply(h.call("context_compact", { target: "recent-start", summary: "SUMMARY_CANARY" }, "c1")),
+            h.reply("done"),
+        ]);
+        assert.deepEqual(h.errors, []);
+        const toolEntry = h.sm.getBranch().find((entry) => entry.type === "message" &&
+            entry.message.role === "toolResult" && entry.message.toolName === "context_compact");
+        assert.ok(toolEntry, "the compact tool result is stored");
+        const toolText = textOf(toolEntry.message.content);
+        assert.match(toolText, /compact start: target 'recent-start' replaces /);
+        assert.match(toolText, /Context usage now: /);
+        assert.match(toolText, /Estimated context after compaction: /);
+        assert.match(toolText, /below the goal of /);
+        assert.match(toolText, /call context_compact again to an older anchor or root/);
+        const visible = view(h.requests.at(-1));
+        const summary = visible.find((line) => line.startsWith("user:context_compact complete."));
+        assert.ok(summary, "the model sees the compaction summary message");
+        assert.match(summary, /The summary replaced /);
+        assert.match(summary, /Context usage before: /);
+        assert.match(summary, /Estimated context after: /);
+        assert.match(summary, /below the goal of /);
+        assert.match(summary, /call context_compact again to an older anchor or root/);
+    } finally { await h.dispose(); }
+});
+
+test("context_compact reports when a target meets the reduction goal", { timeout: 20000 }, async () => {
+    const h = await createHarness();
+    try {
+        await h.run("first", [h.reply("TARGET answer")]);
+        h.label("phase-start");
+        await runAtPercent(h, 32);
+        await h.run("compact", [
+            h.reply(h.call("context_compact", { target: "phase-start", summary: "STATE" }, "c1")),
+            h.reply("done"),
+        ]);
+        assert.deepEqual(h.errors, []);
+        const toolEntry = h.sm.getBranch().find((entry) => entry.type === "message" &&
+            entry.message.role === "toolResult" && entry.message.toolName === "context_compact");
+        assert.ok(toolEntry, "the compact tool result is stored");
+        assert.match(textOf(toolEntry.message.content), /meets the reduction goal of /);
+        const visible = view(h.requests.at(-1));
+        const summary = visible.find((line) => line.startsWith("user:context_compact complete."));
+        assert.match(summary, /meets the reduction goal of /);
+    } finally { await h.dispose(); }
+});
+
+test("context tools add the compaction rule to the system prompt", { timeout: 10000 }, async () => {
+    const h = await createHarness();
+    try {
+        await h.run("first", [h.reply("A")]);
+        const text = JSON.stringify(h.requests[0][0]);
+        assert.match(text, /Use context_timeline before context_compact/);
+        assert.match(text, /context_compact removes every entry after its target/);
+    } finally { await h.dispose(); }
+});
+
+const hintMessagesIn = (messages) => messages.filter((message) =>
+    message.role === "user" && textOf(message.content).startsWith("<context-reminder>"));
+
 test("the first hint fires at 18%, not before it", { timeout: 15000 }, async () => {
-    const h = await createHarness({ hints: { enabled: true, intervalPercent: 8, minPercent: 18 } });
+    const h = await createHarness({ hints: { enabled: true, intervalPercent: 12, minPercent: 18 } });
     try {
         await h.run("first", [h.reply("ok")]);
         assert.equal(hintEntries(h.sm).length, 0);
@@ -702,40 +772,89 @@ test("the first hint fires at 18%, not before it", { timeout: 15000 }, async () 
         assert.ok(low.percent < 18, `setup percent ${low.percent}`);
         assert.equal(hintEntries(h.sm).length, 0);
         const high = await runAtPercent(h, 18.5);
-        assert.ok(high.percent >= 18 && high.percent < 26, `setup percent ${high.percent}`);
+        assert.ok(high.percent >= 18 && high.percent < 30, `setup percent ${high.percent}`);
         const hints = hintEntries(h.sm);
         assert.equal(hints.length, 1);
         const text = textOf(hints[0].content);
+        assert.match(text, /^<context-reminder>/);
         assert.match(text, /Context hint: 18\.\d% of the window is used \(/);
-        assert.match(text, /context_checkpoint.*context_timeline.*context_compact/);
+        assert.match(text, /Reduction goal: 39\.\d% \(aim for 1[01]\.\d% or less\)/);
+        assert.match(text, /context_timeline/);
+        assert.match(text, /context_compact/);
+        assert.match(text, /judgement on how much to compact/);
+        await h.run("after hint", [h.reply("ok")]);
+        assert.equal(hintMessagesIn(h.requests.at(-1)).length, 1);
         assert.deepEqual(h.errors, []);
     } finally { await h.dispose(); }
 });
 
-test("the next hint fires at 26%", { timeout: 15000 }, async () => {
-    const h = await createHarness({ hints: { enabled: true, intervalPercent: 8, minPercent: 18 } });
+test("the next hint fires at 30%", { timeout: 15000 }, async () => {
+    const h = await createHarness({ hints: { enabled: true, intervalPercent: 12, minPercent: 18 } });
     try {
         await h.run("first", [h.reply("ok")]);
         await runAtPercent(h, 18.5);
         assert.equal(hintEntries(h.sm).length, 1);
-        const below = await runAtPercent(h, 25);
-        assert.ok(below.percent >= 24 && below.percent < 26, `setup percent ${below.percent}`);
+        const below = await runAtPercent(h, 29);
+        assert.ok(below.percent >= 28 && below.percent < 30, `setup percent ${below.percent}`);
         assert.equal(hintEntries(h.sm).length, 1);
-        const above = await runAtPercent(h, 27);
-        assert.ok(above.percent >= 26, `setup percent ${above.percent}`);
+        const above = await runAtPercent(h, 31);
+        assert.ok(above.percent >= 30, `setup percent ${above.percent}`);
         const hints = hintEntries(h.sm);
         assert.equal(hints.length, 2);
-        assert.match(textOf(hints[1].content), /Context hint: 2[67]\.\d% of the window is used/);
+        assert.match(textOf(hints[1].content), /Context hint: 3[01]\.\d% of the window is used/);
+        assert.match(textOf(hints[1].content), /Compact now\./);
+        assert.match(textOf(hints[1].content), /You may keep what is important/);
+        assert.deepEqual(h.errors, []);
+    } finally { await h.dispose(); }
+});
+
+test("a new hint removes the older hint from the model request", { timeout: 20000 }, async () => {
+    const h = await createHarness({ hints: { enabled: true, intervalPercent: 12, minPercent: 18 } });
+    try {
+        await h.run("first", [h.reply("ok")]);
+        await runAtPercent(h, 18.5);
+        assert.equal(hintEntries(h.sm).length, 1);
+        await h.run("see first hint", [h.reply("ok")]);
+        const firstRequest = h.requests.at(-1);
+        assert.equal(hintMessagesIn(firstRequest).length, 1);
+        assert.match(textOf(hintMessagesIn(firstRequest)[0].content), /18\.\d%/);
+        await runAtPercent(h, 31);
+        assert.equal(hintEntries(h.sm).length, 2, "session history keeps both hints");
+        await h.run("after new hint", [h.reply("ok")]);
+        const latest = h.requests.at(-1);
+        const visibleHints = hintMessagesIn(latest);
+        assert.equal(visibleHints.length, 1, "the model sees only the newest hint");
+        assert.match(textOf(visibleHints[0].content), /3[01]\.\d%/);
+        assert.match(textOf(visibleHints[0].content), /Compact now\./);
+        assert.deepEqual(h.errors, []);
+    } finally { await h.dispose(); }
+});
+
+test("a -done checkpoint sends a hint below the next grid point", { timeout: 15000 }, async () => {
+    const h = await createHarness({ hints: { enabled: true, intervalPercent: 12, minPercent: 18 } });
+    try {
+        await h.run("first", [h.reply("ok")]);
+        const before = await runAtPercent(h, 18.5);
+        assert.ok(before.percent >= 18 && before.percent < 30, `setup percent ${before.percent}`);
+        assert.equal(hintEntries(h.sm).length, 1);
+        await runAtPercentWith(h, 20, [
+            h.reply(h.call("context_checkpoint", { name: "phase-done" }, "cp1")),
+            h.reply("ok"),
+        ]);
+        assert.equal(hintEntries(h.sm).length, 2, "the -done checkpoint sends a new hint");
+        assert.match(textOf(hintEntries(h.sm)[1].content), /Context hint: (19|2[0-9])\.\d%/);
+        await h.run("after milestone", [h.reply("ok")]);
+        assert.equal(hintMessagesIn(h.requests.at(-1)).length, 1, "only the new hint is visible");
         assert.deepEqual(h.errors, []);
     } finally { await h.dispose(); }
 });
 
 test("a committed compaction resets the hint schedule", { timeout: 20000 }, async () => {
-    const h = await createHarness({ hints: { enabled: true, intervalPercent: 8, minPercent: 18 } });
+    const h = await createHarness({ hints: { enabled: true, intervalPercent: 12, minPercent: 18 } });
     try {
         await h.run("first", [h.reply("ok")]);
         await runAtPercent(h, 18.5);
-        await runAtPercent(h, 27);
+        await runAtPercent(h, 31);
         assert.equal(hintEntries(h.sm).length, 2);
         await h.run("compact", [
             h.reply(h.call("context_compact", { target: "root", summary: "STATE" }, "c1")),
@@ -745,7 +864,7 @@ test("a committed compaction resets the hint schedule", { timeout: 20000 }, asyn
         const afterCompact = h.session.getContextUsage();
         assert.ok(afterCompact.percent < 18, `post-compaction percent ${afterCompact.percent}`);
         const refill = await runAtPercent(h, 19);
-        assert.ok(refill.percent >= 18 && refill.percent < 26, `refill percent ${refill.percent}`);
+        assert.ok(refill.percent >= 18 && refill.percent < 30, `refill percent ${refill.percent}`);
         const hints = hintEntries(h.sm);
         assert.equal(hints.length, 3, "a hint fires above 18% again after compaction");
         assert.match(textOf(hints[2].content), /Context hint: 19\.\d% of the window is used/);
@@ -754,13 +873,13 @@ test("a committed compaction resets the hint schedule", { timeout: 20000 }, asyn
 });
 
 test("disabled hints send no hint while skill injection still runs", { timeout: 15000 }, async () => {
-    const h = await createHarness({ hints: { enabled: false, intervalPercent: 8, minPercent: 18 } });
+    const h = await createHarness({ hints: { enabled: false, intervalPercent: 12, minPercent: 18 } });
     try {
         await h.run("first", [h.reply("ok")]);
         await runAtPercent(h, 19);
         await runAtPercent(h, 28);
         const usage = h.session.getContextUsage();
-        assert.ok(usage.percent >= 26, `setup percent ${usage.percent}`);
+        assert.ok(usage.percent >= 28, `setup percent ${usage.percent}`);
         assert.equal(hintEntries(h.sm).length, 0);
         assert.equal(skillMessages(h.requests.at(-1)).length, 1);
         assert.deepEqual(h.errors, []);

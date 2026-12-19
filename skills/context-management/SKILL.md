@@ -7,6 +7,8 @@ description: "Use this skill for multi-turn, phased, or noisy work: research/rea
 
 Use this skill to keep the active conversation as a useful **working set** for the next step. Keep raw only the context that still needs direct reasoning; carry the rest as compact task state when that is more efficient.
 
+A message wrapped in `<context-reminder>` is a harness instruction about context usage. Follow it.
+
 Core rhythm:
 
 - **checkpoint before mess**
@@ -157,22 +159,22 @@ Strong signals to consider compaction:
 - material plan or approach change
 - side question arriving while stale process history is active
 
-Do not compact while exploration is still active, when the result is unstable, just because the skill triggered, or just because the user-visible task ended.
+Do not compact while exploration is still active, when the result is unstable, just because the skill triggered, or just because the user-visible task ended. An explicit user request to reduce context, or a context hint with a reduction goal, is a reason to compact now.
 
 ## Compact gate
 
 Before calling `context_compact`, require all four:
 
-1. The chosen target would actually replace a substantial low-value trail: noise, stale or rejected paths, or material actively reducing focus.
+1. The chosen target would actually replace a substantial low-value trail: noise, stale or rejected paths, or material actively reducing focus. When a hint gives a reduction goal, choose a target that can meet it.
 2. You can restore the useful task state in a clear summary without losing the raw details needed next.
 3. There is an immediate, known continuation—not merely a possible user response or feedback request.
 4. That continuation is expected to benefit **after** accounting for summary creation, likely re-reading or reconstruction, and information-loss risk. Optimize the next stretch of work, not just the size of the first post-compact request.
 
 Keep this a brief judgment, not a token scorecard: what will I do next, which existing raw materials will it use, and what would this target remove? If the next actions will edit, review, test, or explain the same recently loaded material, usually keep it raw or defer. Externally recoverable does not mean cheap to recover. A short remaining task may not repay the transition cost; cached input can also make retaining useful context cheaper than rebuilding it.
 
-Shared material is not an absolute veto: a small necessary raw excerpt can travel with the summary when removing a large cold trail still helps. Likewise, waiting for a reviewer is not a trigger by itself, but accumulated stale monitoring logs may justify cleanup during a long continuation. When the benefit is unclear and there is no clear context pressure, continue without compacting.
+Shared material is not an absolute veto: a small necessary raw excerpt can travel with the summary when removing a large cold trail still helps. Likewise, waiting for a reviewer is not a trigger by itself, but accumulated stale monitoring logs may justify cleanup during a long continuation. When the benefit is unclear and there is no clear context pressure, continue without compacting. A context hint or an explicit user request to reduce context is clear context pressure.
 
-If the compact is prompted by a new user message, a direction shift, or several possible checkpoint targets, run `context_timeline` first and choose the target from visible structure rather than memory.
+Run `context_timeline` before `context_compact` and choose the target from the visible structure, not from memory. Every entry after the target leaves the model context. A recent anchor removes little. When context size is the reason to compact, or a hint gives a reduction goal, choose the oldest anchor whose state the summary can carry, or `root`. After the compaction, read the reported context usage. If the usage is still above the goal, call `context_compact` again to an older anchor.
 
 If the whole task is done, present the result and wait. Do not compact before or while asking for feedback, review, approval, or the user's next instruction. Compact later only after that message establishes a concrete continuation and cleanup is useful.
 

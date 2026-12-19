@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ContextUsage } from "@earendil-works/pi-coding-agent";
-import { formatTokens } from "./utils.js";
+import { formatTokens, HintMessageType } from "./utils.js";
 
 export interface HintConfig {
     enabled: boolean;
@@ -10,7 +10,7 @@ export interface HintConfig {
     minPercent: number;
 }
 
-export const DEFAULT_HINT_CONFIG: HintConfig = { enabled: true, intervalPercent: 8, minPercent: 18 };
+export const DEFAULT_HINT_CONFIG: HintConfig = { enabled: true, intervalPercent: 12, minPercent: 18 };
 
 /** Read one percentage field. The interval must be above zero; both are at most 100. */
 const percentValue = (value: unknown, min: number, minExclusive: boolean, fallback: number) =>
@@ -61,6 +61,45 @@ export function nextHintState(percent: number, nextThreshold: number, config: Hi
     return { send: true, nextThreshold: next };
 }
 
+/**
+ * Reduction goal for one usage percent: 30% + usage/2. The goal is the share of
+ * the current context to remove, so the target usage is percent * (1 - goal/100).
+ */
+export function hintReductionGoal(percent: number): { reduction: number; goal: number } {
+    const reduction = Math.min(100, 30 + percent / 2);
+    return { reduction, goal: Math.max(0, percent * (1 - reduction / 100)) };
+}
+
+/** Hint hardness follows usage: soft below 20%, guided to 40%, strong above 40%. */
+export function hintTier(percent: number): "soft" | "guided" | "strong" {
+    if (percent < 20) return "soft";
+    if (percent <= 40) return "guided";
+    return "strong";
+}
+
+export const formatPercent = (n: number) => `${Math.round(n * 10) / 10}%`;
+
+/** Build the harness reminder text for one usage value. Return undefined for unknown usage. */
+export function hintText(usage: ContextUsage | undefined): string | undefined {
+    if (usage?.percent == null || !Number.isFinite(usage.percent)) return undefined;
+    const percent = usage.percent;
+    const tokens = usage.tokens != null && Number.isFinite(usage.tokens)
+        ? ` (${formatTokens(usage.tokens)} of ${formatTokens(usage.contextWindow)} tokens)` : "";
+    const { reduction, goal } = hintReductionGoal(percent);
+    const head = `Context hint: ${percent.toFixed(1)}% of the window is used${tokens}. ` +
+        `Reduction goal: ${formatPercent(reduction)} (aim for ${formatPercent(goal)} or less).`;
+    const tier = hintTier(percent);
+    const action = tier === "soft"
+        ? "Consider compacting a finished stretch. Run context_timeline, then call context_compact if a target is useful. " +
+            "A recent anchor removes little. You may use your judgement on how much to compact."
+        : tier === "guided"
+            ? "Compact now. Run context_timeline, then call context_compact to the oldest anchor whose state you can summarize. " +
+                "A recent anchor removes little. You may keep what is important."
+            : "Compact now, before the next task step. Run context_timeline, then call context_compact to the oldest anchor whose state you can summarize. " +
+                "A recent anchor removes little. Keep only what is absolutely strictly necessary.";
+    return `<context-reminder>\n${head}\n${action}\n</context-reminder>`;
+}
+
 export function planHint(
     usage: ContextUsage | undefined,
     nextThreshold: number,
@@ -69,10 +108,20 @@ export function planHint(
     if (usage?.percent == null || !Number.isFinite(usage.percent)) return { send: false, nextThreshold };
     const state = nextHintState(usage.percent, nextThreshold, config);
     if (!state.send) return state;
-    const tokens = usage.tokens != null && Number.isFinite(usage.tokens)
-        ? ` (${formatTokens(usage.tokens)} of ${formatTokens(usage.contextWindow)} tokens)` : "";
-    return {
-        ...state,
-        text: `Context hint: ${usage.percent.toFixed(1)}% of the window is used${tokens}. Use context_checkpoint, context_timeline, or context_compact when a finished stretch of work is a good compact target.`,
-    };
+    return { ...state, text: hintText(usage) };
+}
+
+/** Keep only the newest hint in model history. Older hints describe stale usage. */
+export function filterHintMessages<T extends { role?: unknown; customType?: unknown }>(messages: T[]): T[] {
+    const isHint = (message: T) => message.role === "custom" && message.customType === HintMessageType;
+    let newest = -1;
+    for (let i = messages.length - 1; i >= 0; i--) {
+        if (isHint(messages[i])) {
+            newest = i;
+            break;
+        }
+    }
+    if (newest < 0) return messages;
+    const filtered = messages.filter((message, index) => index === newest || !isHint(message));
+    return filtered.length === messages.length ? messages : filtered;
 }
