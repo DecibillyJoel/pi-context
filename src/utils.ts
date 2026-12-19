@@ -14,6 +14,12 @@ export const RetainedCodemodeOutputType = "pi-context-codemode-output";
 /** Handoff summary plus retained step outputs that replace folded history. Task context. */
 export const CompactionSummaryType = "pi-context-compaction";
 
+/** Inject the context-management skill text before the first user message without a session entry. */
+export const SkillMessageType = "pi-context-skill";
+
+/** Hidden context usage hint custom message. It is not task context. */
+export const HintMessageType = "pi-context-hint";
+
 const ContextTaskMessageTypes = new Set([RetainedCodemodeOutputType, CompactionSummaryType]);
 
 /** Conversation entries a compaction range can hide; system, bash, and summary entries stay visible. */
@@ -43,14 +49,15 @@ export function parseCheckpointPhase(name: string): { scope: string; phase: Chec
 export function estimateHistoryTokens(entry: SessionEntry): number {
     if (entry.type === "branch_summary" || entry.type === "compaction") return Math.ceil(entry.summary.length / 4);
     if (entry.type === "custom_message") {
-        if (entry.customType.startsWith("pi-context") && !ContextTaskMessageTypes.has(entry.customType)) return 0;
+        if (entry.customType === HintMessageType ||
+            (entry.customType.startsWith("pi-context") && !ContextTaskMessageTypes.has(entry.customType))) return 0;
         return estimateTokens({ role: "custom", customType: entry.customType, content: entry.content, display: false, timestamp: 0 });
     }
     if (entry.type !== "message") return 0;
     const message = entry.message;
     if (message.role === "toolResult" && isContextTool(message.toolName)) return 0;
-    if (message.role === "custom" && message.customType.startsWith("pi-context") &&
-        !ContextTaskMessageTypes.has(message.customType)) return 0;
+    if (message.role === "custom" && (message.customType === HintMessageType ||
+        (message.customType.startsWith("pi-context") && !ContextTaskMessageTypes.has(message.customType)))) return 0;
     if (message.role === "bashExecution" && message.excludeFromContext) return 0;
     if (message.role === "assistant") {
         return estimateTokens({ ...message, content: message.content.filter(block =>

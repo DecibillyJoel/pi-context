@@ -43,6 +43,30 @@ After a compaction the transcript shows a one-line "Context compacted" message (
 
 If Pi shows “Auto-compaction cancelled” immediately after `context_compact`, the new summary already brought the estimated context within Pi's limit. The agent continues without generating a second summary. You can still run `/compact` manually.
 
+### Compaction hints and skill injection (fork)
+
+The fork adds skill injection. The extension reads `skills/context-management/SKILL.md` at load time. On the first session start it appends one `pi-context-skill` marker entry. On each request it prepends the skill text before the first user message. The skill text is not part of the session tree. Compaction cannot see or count it. A session with an old `pi-context-skill` custom message does not get a second copy.
+
+The fork adds context hints. At the end of a turn the extension checks the visible context usage. The hint gives the used percent, the token counts, and the three context tools. The hint is hidden and counts as zero history tokens. A turn that commits a compaction sends no hint.
+
+Set the hint values in `settings.json` in the agent directory (`$PI_CODING_AGENT_DIR/settings.json`, or `~/.pi/agent/settings.json`):
+
+```json
+{
+  "piContext": {
+    "hints": {
+      "enabled": true,
+      "intervalPercent": 8,
+      "minPercent": 18
+    }
+  }
+}
+```
+
+Default values are `enabled: true`, `intervalPercent: 8`, and `minPercent: 18`. A missing or invalid value uses the default. `intervalPercent` must be greater than 0 and at most 100. `minPercent` must be from 0 to 100.
+
+The hint grid starts at `minPercent` and adds `intervalPercent`. With the defaults, hints send at 18%, then 26%, 34%, 42%, and so on. A jump across several grid points sends one hint. The threshold resets to `minPercent` when usage falls below `minPercent`, on session start, and after compaction. `enabled: false` stops hints. Skill injection still runs.
+
 ### Checkpoint naming and timeline estimates
 
 Use checkpoint names ending in `-start`, `-done`, `-pivot`, `-pause`, or `-resume` to declare a task or phase change, keeping the scope prefix consistent within a phase's lifecycle (for example `parser-investigation-start` → `parser-investigation-done`). Other names remain valid ordinary anchors. Timeline displays the parsed phase next to each label, folds hidden intervals with message counts and approximate tokens using Pi's heuristic, marks already-compacted history (it cannot be a compact target), and marks off-path summaries. Interval estimates describe historical content, exclude internal context-management traffic, and are not exact current-model occupancy or reclaimable space.

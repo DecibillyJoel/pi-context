@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { readFileSync, writeFileSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -14,10 +15,15 @@ import { getKeybindings, KeybindingsManager, setKeybindings } from "@earendil-wo
 import registerContext from "../dist/index.js";
 import { getCompactionProjection } from "../dist/compaction-context.js";
 
+const SkillText = readFileSync(new URL("../skills/context-management/SKILL.md", import.meta.url), "utf8").trim();
+
 // End-to-end on a real AgentSession: the faux provider records each request's
 // provider-visible messages, so assertions cover what the model actually sees.
-async function createHarness({ codemode = false, onEcho, settings = {}, persistent = false, sessionFile } = {}) {
+async function createHarness({ codemode = false, onEcho, settings = {}, persistent = false, sessionFile, hints } = {}) {
     const dir = await mkdtemp(join(tmpdir(), "pi-context-test-"));
+    const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = dir;
+    if (hints) await writeFile(join(dir, "settings.json"), JSON.stringify({ piContext: { hints } }));
     const faux = fauxProvider();
     const modelRuntime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: null, refreshOnCreate: false });
     modelRuntime.registerNativeProvider(faux.provider);
@@ -48,6 +54,7 @@ async function createHarness({ codemode = false, onEcho, settings = {}, persiste
         tools: [...(codemode ? ["codemode"] : []), "echo", "context_compact", "context_timeline", "context_checkpoint"],
     }));
     session.extensionRunner.onError((error) => errors.push(error));
+    await session.bindExtensions({});
     return {
         session, sm, faux, requests, errors,
         reply: (...blocks) => (context) => {
@@ -63,6 +70,8 @@ async function createHarness({ codemode = false, onEcho, settings = {}, persiste
         },
         async dispose() {
             session.dispose();
+            if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+            else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
             await rm(dir, { recursive: true, force: true });
         },
     };
@@ -90,6 +99,35 @@ const pairsAreClosed = (messages) => {
     return calls.size === 0;
 };
 
+const skillMessages = (messages) => messages.filter((message) => message.role === "user" && textOf(message.content) === SkillText);
+const skillMarkers = (sm) => sm.getBranch().filter((entry) => entry.type === "custom" && entry.customType === "pi-context-skill");
+const hintEntries = (sm) => sm.getBranch().filter((entry) => entry.type === "custom_message" && entry.customType === "pi-context-hint");
+
+// Size one user turn so the next request uses about `percent` of the window.
+// The faux provider counts the prompt tokens and the uncached prompt suffix, so
+// about two made-up tokens follow each added character.
+async function runAtPercent(h, percent, reply = "ok") {
+    const window = h.session.getContextUsage().contextWindow;
+    const target = window * percent / 100;
+    const branch = h.sm.getBranch();
+    let index = -1;
+    for (let i = branch.length - 1; i >= 0; i--) {
+        if (branch[i].type === "message" && branch[i].message.role === "assistant") { index = i; break; }
+    }
+    assert.ok(index >= 0, "an assistant message exists");
+    const assistant = branch[index].message;
+    const promptTokens = assistant.usage.input + assistant.usage.cacheRead;
+    let addedChars = textOf(assistant.content).length + 10 + 2;
+    for (const entry of branch.slice(index + 1)) {
+        if (entry.type === "custom_message") addedChars += textOf(entry.content).length + 5 + 2;
+        else if (entry.type === "message" && entry.message.role === "user") addedChars += textOf(entry.message.content).length + 5 + 2;
+    }
+    const outputTokens = Math.ceil(reply.length / 4);
+    const chars = Math.max(0, Math.round(2 * (target - promptTokens - outputTokens) - addedChars - 7));
+    await h.run("x".repeat(chars), [h.reply(reply)]);
+    return h.session.getContextUsage();
+}
+
 test("folds history after the target in the same run and keeps sibling outputs", { timeout: 10000 }, async () => {
     const h = await createHarness();
     try {
@@ -106,12 +144,13 @@ test("folds history after the target in the same run and keeps sibling outputs",
         assert.deepEqual(h.errors, []);
         const afterCompact = h.requests[3];
         const visible = view(afterCompact);
-        assert.equal(visible.length, 3, JSON.stringify(visible));
-        assert.deepEqual(visible.slice(0, 2), ["user:first", "assistant:TARGET answer"]);
-        assert.match(visible[2], /^user:context_compact complete\. Your previous conversation after phase-start was summarized \(backup checkpoint: phase-raw\)/s);
-        assert.match(visible[2], /SUMMARY_CANARY/);
-        assert.match(visible[2], /\[echo \{"s":"sibling"\}\]\necho:sibling/);
-        assert.doesNotMatch(visible[2], /noise|compact start/);
+        assert.equal(visible.length, 4, JSON.stringify(visible));
+        assert.equal(visible[0], `user:${SkillText}`);
+        assert.deepEqual(visible.slice(1, 3), ["user:first", "assistant:TARGET answer"]);
+        assert.match(visible[3], /^user:context_compact complete\. Your previous conversation after phase-start was summarized \(backup checkpoint: phase-raw\)/s);
+        assert.match(visible[3], /SUMMARY_CANARY/);
+        assert.match(visible[3], /\[echo \{"s":"sibling"\}\]\necho:sibling/);
+        assert.doesNotMatch(visible[3], /noise|compact start/);
         assert.ok(pairsAreClosed(afterCompact));
         const compact = h.sm.getBranch().find((entry) => entry.type === "custom_message" && entry.customType === "pi-context-compaction");
         assert.ok(compact.details.range.afterId && compact.details.range.throughId);
@@ -148,9 +187,10 @@ test("codemode keeps the whole script output and folded store state", { timeout:
         ]);
         assert.deepEqual(h.errors, []);
         const visible = view(h.requests[3]);
-        assert.equal(visible.length, 3, JSON.stringify(visible));
-        assert.match(visible[2], /SUMMARY_CANARY[\s\S]*\[codemode\]\nScript completed[\s\S]*echo:before[\s\S]*echo:after/);
-        assert.doesNotMatch(visible[2], /noise/);
+        assert.equal(visible.length, 4, JSON.stringify(visible));
+        assert.equal(visible[0], `user:${SkillText}`);
+        assert.match(visible[3], /SUMMARY_CANARY[\s\S]*\[codemode\]\nScript completed[\s\S]*echo:before[\s\S]*echo:after/);
+        assert.doesNotMatch(visible[3], /noise/);
         assert.match(view(h.requests[4]).at(-1), /\[1,2\]/);
     } finally { await h.dispose(); }
 });
@@ -278,7 +318,8 @@ test("duplicate labels set outside the tools resolve to the newest on the active
             h.reply("done"),
         ]);
         const visible = view(h.requests.at(-1));
-        assert.deepEqual(visible.slice(0, 4), ["user:first", "assistant:A", "user:middle", "assistant:B"]);
+        assert.equal(visible[0], `user:${SkillText}`);
+        assert.deepEqual(visible.slice(1, 5), ["user:first", "assistant:A", "user:middle", "assistant:B"]);
         assert.ok(!visible.includes("user:compact"));
     } finally { await h.dispose(); }
 });
@@ -294,7 +335,9 @@ test("a target assistant keeps its own tool results", { timeout: 10000 }, async 
             h.reply("done"),
         ]);
         const afterCompact = h.requests.at(-1);
-        assert.deepEqual(view(afterCompact).slice(0, 3), ["user:first", "assistant: call:echo", "result:echo:echo:kept"]);
+        const visible = view(afterCompact);
+        assert.equal(visible[0], `user:${SkillText}`);
+        assert.deepEqual(visible.slice(1, 4), ["user:first", "assistant: call:echo", "result:echo:echo:kept"]);
         assert.ok(pairsAreClosed(afterCompact));
     } finally { await h.dispose(); }
 });
@@ -310,8 +353,9 @@ test("repeated compaction to root also folds the earlier summary", { timeout: 10
             h.reply("done"),
         ]);
         const visible = view(h.requests.at(-1));
-        assert.equal(visible.length, 1, JSON.stringify(visible));
-        assert.match(visible[0], /conversation after root was summarized[\s\S]*SUMMARY_TWO/);
+        assert.equal(visible.length, 2, JSON.stringify(visible));
+        assert.equal(visible[0], `user:${SkillText}`);
+        assert.match(visible[1], /conversation after root was summarized[\s\S]*SUMMARY_TWO/);
     } finally { await h.dispose(); }
 });
 
@@ -475,7 +519,7 @@ test("saved range survives reopening, restores at backup, and does not affect a 
 
 test("a fresh context_compact prevents a redundant threshold summary before the next response", { timeout: 10000 }, async () => {
     const h = await createHarness({ settings: { compaction: {
-        enabled: true, reserveTokens: 118000, keepRecentTokens: 20,
+        enabled: true, reserveTokens: 110000, keepRecentTokens: 20,
     } } });
     try {
         const outcomes = [];
@@ -483,7 +527,7 @@ test("a fresh context_compact prevents a redundant threshold summary before the 
             if (event.type === "compaction_end") outcomes.push([event.reason, event.aborted]);
         });
         // Pi counts the handoff in both the tool call and the saved summary. Together with
-        // the old prompt this crosses 10k tokens, but the next request only needs the summary.
+        // the old prompt and the injected skill this crosses 18k tokens, but the next request only needs the summary.
         await h.run("HIDDEN_BODY " + "x".repeat(24000), [
             h.reply(h.call("context_compact", { target: "root", summary: "HANDOFF " + "s".repeat(10000) }, "c1")),
             h.reply("continued"),
@@ -492,9 +536,10 @@ test("a fresh context_compact prevents a redundant threshold summary before the 
         assert.deepEqual(outcomes, [["threshold", true]]);
         assert.ok(!h.sm.getBranch().some((entry) => entry.type === "compaction"));
         const continuation = view(h.requests[1]);
-        assert.equal(continuation.length, 1);
-        assert.match(continuation[0], /^user:context_compact complete.*HANDOFF/s);
-        assert.doesNotMatch(continuation[0], /HIDDEN_BODY/);
+        assert.equal(continuation.length, 2);
+        assert.equal(continuation[0], `user:${SkillText}`);
+        assert.match(continuation[1], /^user:context_compact complete.*HANDOFF/s);
+        assert.doesNotMatch(continuation[1], /HIDDEN_BODY/);
         assert.equal(textOf(h.sm.getLeafEntry().message.content), "continued");
     } finally { await h.dispose(); }
 });
@@ -562,3 +607,162 @@ for (const reason of ["manual", "threshold", "overflow"]) {
         } finally { await h.dispose(); }
     });
 }
+
+test("skill text is injected before the first user message once per request", { timeout: 10000 }, async () => {
+    const h = await createHarness();
+    try {
+        await h.run("first", [h.reply("A")]);
+        await h.run("second", [h.reply("B")]);
+        assert.deepEqual(h.errors, []);
+        const first = view(h.requests[0]);
+        assert.equal(first[0], `user:${SkillText}`);
+        assert.equal(first[1], "user:first");
+        assert.equal(skillMessages(h.requests[0]).length, 1);
+        assert.equal(skillMessages(h.requests[1]).length, 1);
+        const markers = skillMarkers(h.sm);
+        assert.equal(markers.length, 1);
+        assert.deepEqual(markers[0].data, { version: 1 });
+    } finally { await h.dispose(); }
+});
+
+test("a resumed session loads one skill message and keeps one marker", { timeout: 15000 }, async () => {
+    const h = await createHarness({ persistent: true });
+    let resumed;
+    let again;
+    try {
+        await h.run("first", [h.reply("A")]);
+        resumed = await createHarness({ sessionFile: h.sm.getSessionFile() });
+        await resumed.run("resume one", [resumed.reply("B")]);
+        assert.equal(view(resumed.requests[0])[0], `user:${SkillText}`);
+        assert.equal(skillMessages(resumed.requests[0]).length, 1);
+        assert.equal(skillMarkers(resumed.sm).length, 1);
+        again = await createHarness({ sessionFile: h.sm.getSessionFile() });
+        await again.run("resume two", [again.reply("C")]);
+        assert.equal(view(again.requests[0])[0], `user:${SkillText}`);
+        assert.equal(skillMessages(again.requests[0]).length, 1);
+        assert.equal(skillMarkers(again.sm).length, 1);
+        assert.deepEqual(again.errors, []);
+    } finally {
+        await again?.dispose();
+        await resumed?.dispose();
+        await h.dispose();
+    }
+});
+
+test("a legacy skill custom message stops the injection", { timeout: 10000 }, async () => {
+    const h = await createHarness({ persistent: true });
+    let legacy;
+    try {
+        await h.run("first", [h.reply("A")]);
+        h.sm.appendCustomMessageEntry("pi-context-skill", SkillText, false);
+        const file = h.sm.getSessionFile();
+        const lines = readFileSync(file, "utf8").trim().split("\n").filter((line) => {
+            const entry = JSON.parse(line);
+            return !(entry.type === "custom" && entry.customType === "pi-context-skill");
+        });
+        writeFileSync(file, lines.join("\n") + "\n");
+        legacy = await createHarness({ sessionFile: file });
+        await legacy.run("resume", [legacy.reply("B")]);
+        assert.equal(skillMarkers(legacy.sm).length, 0);
+        assert.equal(skillMessages(legacy.requests[0]).length, 1);
+        assert.deepEqual(legacy.errors, []);
+    } finally {
+        await legacy?.dispose();
+        await h.dispose();
+    }
+});
+
+test("skill text stays first after a pi-context fold", { timeout: 10000 }, async () => {
+    const h = await createHarness();
+    try {
+        await h.run("first", [h.reply("TARGET answer")]);
+        h.label("phase-start");
+        await h.run("noisy", [
+            h.reply(h.call("echo", { s: "noise" }, "n1")),
+            h.reply(h.call("context_compact", { target: "phase-start", summary: "SUMMARY_CANARY" }, "c1")),
+            h.reply("done"),
+        ]);
+        assert.deepEqual(h.errors, []);
+        const after = h.requests.at(-1);
+        const visible = view(after);
+        assert.equal(visible[0], `user:${SkillText}`);
+        assert.match(visible.at(-1), /^user:context_compact complete\./);
+        assert.ok(!visible.some((line) => line === "user:noisy"));
+        assert.equal(skillMessages(after).length, 1);
+        assert.equal(skillMarkers(h.sm).length, 1);
+    } finally { await h.dispose(); }
+});
+
+test("the first hint fires at 18%, not before it", { timeout: 15000 }, async () => {
+    const h = await createHarness({ hints: { enabled: true, intervalPercent: 8, minPercent: 18 } });
+    try {
+        await h.run("first", [h.reply("ok")]);
+        assert.equal(hintEntries(h.sm).length, 0);
+        const low = await runAtPercent(h, 17);
+        assert.ok(low.percent < 18, `setup percent ${low.percent}`);
+        assert.equal(hintEntries(h.sm).length, 0);
+        const high = await runAtPercent(h, 18.5);
+        assert.ok(high.percent >= 18 && high.percent < 26, `setup percent ${high.percent}`);
+        const hints = hintEntries(h.sm);
+        assert.equal(hints.length, 1);
+        const text = textOf(hints[0].content);
+        assert.match(text, /Context hint: 18\.\d% of the window is used \(/);
+        assert.match(text, /context_checkpoint.*context_timeline.*context_compact/);
+        assert.deepEqual(h.errors, []);
+    } finally { await h.dispose(); }
+});
+
+test("the next hint fires at 26%", { timeout: 15000 }, async () => {
+    const h = await createHarness({ hints: { enabled: true, intervalPercent: 8, minPercent: 18 } });
+    try {
+        await h.run("first", [h.reply("ok")]);
+        await runAtPercent(h, 18.5);
+        assert.equal(hintEntries(h.sm).length, 1);
+        const below = await runAtPercent(h, 25);
+        assert.ok(below.percent >= 24 && below.percent < 26, `setup percent ${below.percent}`);
+        assert.equal(hintEntries(h.sm).length, 1);
+        const above = await runAtPercent(h, 27);
+        assert.ok(above.percent >= 26, `setup percent ${above.percent}`);
+        const hints = hintEntries(h.sm);
+        assert.equal(hints.length, 2);
+        assert.match(textOf(hints[1].content), /Context hint: 2[67]\.\d% of the window is used/);
+        assert.deepEqual(h.errors, []);
+    } finally { await h.dispose(); }
+});
+
+test("a committed compaction resets the hint schedule", { timeout: 20000 }, async () => {
+    const h = await createHarness({ hints: { enabled: true, intervalPercent: 8, minPercent: 18 } });
+    try {
+        await h.run("first", [h.reply("ok")]);
+        await runAtPercent(h, 18.5);
+        await runAtPercent(h, 27);
+        assert.equal(hintEntries(h.sm).length, 2);
+        await h.run("compact", [
+            h.reply(h.call("context_compact", { target: "root", summary: "STATE" }, "c1")),
+            h.reply("done"),
+        ]);
+        assert.equal(hintEntries(h.sm).length, 2, "the compaction turn does not send a hint");
+        const afterCompact = h.session.getContextUsage();
+        assert.ok(afterCompact.percent < 18, `post-compaction percent ${afterCompact.percent}`);
+        const refill = await runAtPercent(h, 19);
+        assert.ok(refill.percent >= 18 && refill.percent < 26, `refill percent ${refill.percent}`);
+        const hints = hintEntries(h.sm);
+        assert.equal(hints.length, 3, "a hint fires above 18% again after compaction");
+        assert.match(textOf(hints[2].content), /Context hint: 19\.\d% of the window is used/);
+        assert.deepEqual(h.errors, []);
+    } finally { await h.dispose(); }
+});
+
+test("disabled hints send no hint while skill injection still runs", { timeout: 15000 }, async () => {
+    const h = await createHarness({ hints: { enabled: false, intervalPercent: 8, minPercent: 18 } });
+    try {
+        await h.run("first", [h.reply("ok")]);
+        await runAtPercent(h, 19);
+        await runAtPercent(h, 28);
+        const usage = h.session.getContextUsage();
+        assert.ok(usage.percent >= 26, `setup percent ${usage.percent}`);
+        assert.equal(hintEntries(h.sm).length, 0);
+        assert.equal(skillMessages(h.requests.at(-1)).length, 1);
+        assert.deepEqual(h.errors, []);
+    } finally { await h.dispose(); }
+});

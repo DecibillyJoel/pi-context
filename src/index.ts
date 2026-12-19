@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import {
     keyText,
     type ExtensionAPI,
@@ -16,8 +17,9 @@ import {
     type ToolResultMessage,
 } from "@earendil-works/pi-ai";
 import { Box, Text } from "@earendil-works/pi-tui";
-import { CompactionSummaryType, estimateHistoryTokens, formatTokens, formatContextUsage, isContextTool as isInternal, isFoldableEntry } from "./utils.js";
+import { CompactionSummaryType, estimateHistoryTokens, formatTokens, formatContextUsage, HintMessageType, isContextTool as isInternal, isFoldableEntry, SkillMessageType } from "./utils.js";
 import { filterCompactionMessages, filterNativeCompaction, getCompactionContextUsage, getCompactionProjection, isFoldedEntry, type CompactionDetails } from "./compaction-context.js";
+import { DEFAULT_HINT_CONFIG, initialHintThreshold, loadHintConfig, planHint, type HintConfig } from "./hints.js";
 import { registerContextTimeline } from "./timeline.js";
 
 export type { CompactionDetails } from "./compaction-context.js";
@@ -25,6 +27,7 @@ export type { CompactionDetails } from "./compaction-context.js";
 type ReadonlySessionManager = ExtensionContext["sessionManager"];
 
 const PiContextCustomMessageType = "pi-context";
+const SkillText = readFileSync(new URL("../skills/context-management/SKILL.md", import.meta.url), "utf8").trim();
 
 // Locate the assistant message whose tool call requested compaction. Nested calls
 // (codemode scripts or other tools using ctx.executeTool) get Pi-assigned IDs of
@@ -206,6 +209,8 @@ const planCompaction = (
 
 export default function (pi: ExtensionAPI) {
     let pendingCompact: PendingCompactRequest | null = null;
+    let hintConfig: HintConfig = DEFAULT_HINT_CONFIG;
+    let hintThreshold = initialHintThreshold(hintConfig);
 
     const notice = (text: string): SessionBoundaryDraft => ({
         type: "custom_message", customType: PiContextCustomMessageType, content: text, display: false,
@@ -215,7 +220,32 @@ export default function (pi: ExtensionAPI) {
         pendingCompact = null;
     });
 
-    pi.on("context", (event, ctx) => ({ messages: filterCompactionMessages(ctx.sessionManager, event.messages) }));
+    pi.on("session_start", (_event, ctx) => {
+        hintConfig = loadHintConfig();
+        hintThreshold = initialHintThreshold(hintConfig);
+        const hasSkill = ctx.sessionManager.getBranch().some((entry) =>
+            (entry.type === "custom" || entry.type === "custom_message") && entry.customType === SkillMessageType);
+        if (!hasSkill) pi.appendEntry(SkillMessageType, { version: 1 });
+    });
+
+    pi.on("session_compact", () => {
+        hintThreshold = initialHintThreshold(hintConfig);
+    });
+
+    pi.on("context", (event, ctx) => {
+        const messages = filterCompactionMessages(ctx.sessionManager, event.messages);
+        const hasLegacySkill = ctx.sessionManager.getBranch().some((entry) =>
+            entry.type === "custom_message" && entry.customType === SkillMessageType);
+        if (hasLegacySkill) return { messages };
+        const skillMessage = {
+            role: "custom" as const,
+            customType: SkillMessageType,
+            content: SkillText,
+            display: false,
+            timestamp: 0,
+        };
+        return { messages: [skillMessage, ...messages] };
+    });
     pi.on("session_before_compact", (event, ctx) => {
         // Pi checks the threshold before the context hook hides folded history.
         if (event.reason === "threshold") {
@@ -345,31 +375,45 @@ export default function (pi: ExtensionAPI) {
 
     pi.on("turn_end", async (event, ctx) => {
         const request = pendingCompact;
-        if (!request) return;
         pendingCompact = null;
+        const entries: SessionBoundaryDraft[] = [];
         const cancel = (reason: string, retry = true) => {
             ctx.ui.notify(`context_compact cancelled: ${reason}`, "warning");
             const next = retry ? " If still useful, inspect timeline and retry with an updated summary." : "";
-            return { entries: [...event.entries, notice(`context_compact cancelled: ${reason}\nNo compaction was applied; continue from the current path.${next}`)] };
+            entries.push(notice(`context_compact cancelled: ${reason}\nNo compaction was applied; continue from the current path.${next}`));
         };
-        if (request.requestEntryId !== event.messageEntryId) return cancel("the request did not complete normally.");
-        if (request.invalidated) return cancel("more than one compact request was made.");
-        // A tool step interrupted by the user still reports a completed assistant message.
-        if (ctx.signal?.aborted || event.outcome !== "completed") return cancel("the request was interrupted.", false);
-        const usageBefore = formatContextUsage(getCompactionContextUsage(ctx.sessionManager, ctx.getContextUsage()));
-        const plan = planCompaction(ctx.sessionManager, request, event);
-        if ("error" in plan) return cancel(plan.error);
-        if (request.backupCheckpoint) {
-            pi.setLabel(event.toolResultEntryIds.at(-1) ?? event.messageEntryId, request.backupCheckpoint);
+        if (request) {
+            if (request.requestEntryId !== event.messageEntryId) cancel("the request did not complete normally.");
+            else if (request.invalidated) cancel("more than one compact request was made.");
+            // A tool step interrupted by the user still reports a completed assistant message.
+            else if (ctx.signal?.aborted || event.outcome !== "completed") cancel("the request was interrupted.", false);
+            else {
+                const usageBefore = formatContextUsage(getCompactionContextUsage(ctx.sessionManager, ctx.getContextUsage()));
+                const plan = planCompaction(ctx.sessionManager, request, event);
+                if ("error" in plan) cancel(plan.error);
+                else {
+                    if (request.backupCheckpoint) {
+                        pi.setLabel(event.toolResultEntryIds.at(-1) ?? event.messageEntryId, request.backupCheckpoint);
+                    }
+                    const { details } = plan;
+                    ctx.ui.notify([
+                        `Compacted to ${details.target} (${details.folded} entries, ~${formatTokens(details.foldedTokens)} tokens)` +
+                            (details.retained ? `, kept ${details.retained} tool outputs` : ""),
+                        `Context usage before: ${usageBefore}`,
+                        `Backup checkpoint created: ${details.backupCheckpoint || "none"}`,
+                    ].join("\n"), "info");
+                    hintThreshold = initialHintThreshold(hintConfig);
+                    return { entries: [...event.entries, ...entries, ...plan.entries], continue: true };
+                }
+            }
         }
-        const { details } = plan;
-        ctx.ui.notify([
-            `Compacted to ${details.target} (${details.folded} entries, ~${formatTokens(details.foldedTokens)} tokens)` +
-                (details.retained ? `, kept ${details.retained} tool outputs` : ""),
-            `Context usage before: ${usageBefore}`,
-            `Backup checkpoint created: ${details.backupCheckpoint || "none"}`,
-        ].join("\n"), "info");
-        return { entries: [...event.entries, ...plan.entries], continue: true };
+        const hint = planHint(getCompactionContextUsage(ctx.sessionManager, ctx.getContextUsage()), hintThreshold, hintConfig);
+        hintThreshold = hint.nextThreshold;
+        if (hint.send && hint.text) {
+            entries.push({ type: "custom_message", customType: HintMessageType, content: hint.text, display: false });
+        }
+        if (!entries.length) return;
+        return { entries: [...event.entries, ...entries] };
     });
 
     // turn_end consumes every request; one left here never reached its step boundary.
