@@ -1,6 +1,6 @@
 {
   "name": "pi-context",
-  "version": "2.3.0",
+  "version": "2.3.1-fork.1",
   "description": "Agentic Context Management for Pi",
   "files": [
     "src",
@@ -46,7 +46,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ttttmr/pi-context.git"
+    "url": "git+https://github.com/DecibillyJoel/pi-context.git"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",

@@ -1,0 +1,85 @@
+name: Sync upstream
+
+# Upstream publishes no tags and no releases, so this tracks main HEAD.
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Merge upstream main
+        id: merge
+        run: |
+          set -euo pipefail
+          git remote add upstream https://github.com/ttttmr/pi-context.git
+          git fetch upstream main
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git merge --no-edit upstream/main > merge.log 2>&1; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          {
+            echo "## Upstream merge conflict"
+            echo ""
+            echo "The merge of \`upstream/main\` (\`$(git rev-parse upstream/main)\`) into \`main\` failed. Resolve the conflict by hand."
+            echo ""
+            echo "Conflicting files:"
+            echo ""
+            git diff --name-only --diff-filter=U | sed 's/^/- /'
+            echo ""
+            echo "\`\`\`"
+            cat merge.log
+            echo "\`\`\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+      - name: Bump the fork version
+        if: steps.merge.outputs.changed == 'true'
+        id: bump
+        run: |
+          set -euo pipefail
+          version=$(node scripts/bump-fork-version.mjs)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Install and test
+        if: steps.merge.outputs.changed == 'true'
+        run: npm ci && npm test
+      - name: Commit, tag and push
+        if: steps.merge.outputs.changed == 'true'
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: |
+          set -euo pipefail
+          git add package.json
+          git commit -m "Bump the fork version to v$VERSION"
+          git tag "v$VERSION"
+          git push origin main
+          git push origin "v$VERSION"
+      - name: Create the GitHub release
+        if: steps.merge.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh release create "v$VERSION" --title "v$VERSION" --notes "Sync upstream main into the fork."

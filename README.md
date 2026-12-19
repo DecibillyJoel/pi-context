@@ -1,3 +1,11 @@
+> **This is a fork of [ttttmr/pi-context](https://github.com/ttttmr/pi-context).** It adds compaction hints and skill injection. Install this fork:
+>
+> ```sh
+> pi install git:github.com/DecibillyJoel/pi-context
+> ```
+>
+> Fork releases use the tag `v<version>-fork.<n>`. The rest of this file is the original project documentation.
+
 # Pi Context: Agentic Context Management for Pi
 
 An Agentic Context Management tool that helps AI agents keep long conversations focused by maintaining a clean working set: checkpoint useful anchors, inspect the active history structure, and compact noisy completed paths into state summaries.
