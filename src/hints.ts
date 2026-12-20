@@ -119,7 +119,8 @@ export function hintText(usage: ContextUsage | undefined): string | undefined {
         ? ` (${formatTokens(usage.tokens)} of ${formatTokens(usage.contextWindow)} tokens)` : "";
     const { reduction, goal } = hintReductionGoal(percent);
     const head = `Context hint: ${percent.toFixed(1)}% of the window is used${tokens}. ` +
-        `Reduction goal: ${formatPercent(reduction)} (aim for ${formatPercent(goal)} or less).`;
+        `Reduction goal: ${formatPercent(reduction)} (aim for ${formatPercent(goal)} or less). ` +
+        "A context change replaces the agent. The summary must include a complete statefulness update and handoff.";
     const tier = hintTier(percent);
     const action = tier === "soft"
         ? "Consider compacting a finished stretch. Run context_timeline, then call context_compact if a target is useful. " +

@@ -89,6 +89,24 @@ A response that presents completed work and asks the user for review, feedback, 
 
 An actual handoff to a known next actor, process, validation, or queued phase can be a boundary when the next action is defined and needs only stable state. Do not treat a merely possible later user response as that kind of handoff.
 
+## Context changes replace the agent
+
+A context change creates a successor agent that takes over the session. The successor sees only the resulting model context. It has no raw memory of the removed work or the prior reasoning.
+
+Context-changing operations are `context_compact`, native compaction, and branch or context navigation. `context_timeline` and `context_checkpoint` are read-only markers. They do not replace the agent, but they prepare a future handoff.
+
+Write a complete statefulness update and handoff before every context change. The handoff must restore:
+
+- task state and user intent
+- decisions and constraints
+- external state and changed files
+- validation status and risks
+- source pointers
+- open questions
+- the exact next step
+
+A backup checkpoint is a recovery pointer. It is not a substitute for the handoff. If you cannot write a clear handoff, do not change the context yet.
+
 ## Read the right reference
 
 Read **one primary reference** only when the scenario pattern will affect tool timing, anchor choice, or summary content:
@@ -196,7 +214,7 @@ Use `backupCheckpoint` when raw history may still matter later. A backup is a re
 
 ## Compact summary contract
 
-The summary is not a transcript recap. It is the state needed to resume work from the chosen anchor; older or cleaner anchors require stronger summaries.
+The summary is not a transcript recap. It is the statefulness update and takeover handoff for the successor agent that starts from the chosen anchor. Older or cleaner anchors require stronger summaries.
 
 Context tools change conversation state, not the outside world. Files, processes, browser state, tickets, databases, remote services, and other side effects stay current. If you compact to an anchor before those changes, the summary must bridge the gap between old conversation context and current external state.
 

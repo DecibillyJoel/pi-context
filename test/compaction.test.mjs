@@ -757,6 +757,11 @@ test("context tools add the compaction rule to the system prompt", { timeout: 10
         const text = JSON.stringify(h.requests[0][0]);
         assert.match(text, /Use context_timeline before context_compact/);
         assert.match(text, /context_compact removes every entry after its target/);
+        assert.match(text, /Treat every context change as a handoff to a new agent/);
+        assert.match(text, /Write a complete statefulness update and handoff before every context change/);
+        assert.match(text, /Do not call context_compact with a vague summary/);
+        assert.match(text, /statefulness update and handoff/);
+        assert.match(text, /Compaction creates a successor agent/);
     } finally { await h.dispose(); }
 });
 

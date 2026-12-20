@@ -85,12 +85,15 @@ test("hintText uses soft, guided, and strong wording", () => {
     const soft = hintText({ tokens: 180000, contextWindow: 1024000, percent: 18 });
     assert.match(soft, /Consider compacting a finished stretch/);
     assert.match(soft, /judgement on how much to compact/);
+    assert.match(soft, /A context change replaces the agent\. The summary must include a complete statefulness update and handoff\./);
     const guided = hintText({ tokens: 300000, contextWindow: 1024000, percent: 30 });
     assert.match(guided, /Compact now\./);
     assert.match(guided, /You may keep what is important/);
+    assert.match(guided, /A context change replaces the agent\. The summary must include a complete statefulness update and handoff\./);
     const strong = hintText({ tokens: 600000, contextWindow: 1024000, percent: 60 });
     assert.match(strong, /Compact now, before the next task step/);
     assert.match(strong, /Keep only what is absolutely strictly necessary/);
+    assert.match(strong, /A context change replaces the agent\. The summary must include a complete statefulness update and handoff\./);
     assert.equal(hintText(undefined), undefined);
 });
 

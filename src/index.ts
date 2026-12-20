@@ -101,14 +101,14 @@ const locateContextTarget = (sm: ReadonlySessionManager, targetId: string, root:
     return { projection, index };
 };
 
-const ContextCompactDescription = "Compact the conversation after an earlier checkpoint or history node into a summarized continuation. The selected target is where the continuation starts; the summary must restore the useful state from the compacted path after that target. Every entry after the target leaves the model context, so an anchor near the head removes little. Use root, or the oldest checkpoint whose state the summary can carry, when the context must drop a lot. This changes conversation history only; it does not modify or roll back disk files or external systems.";
+const ContextCompactDescription = "Compact the conversation after an earlier checkpoint or history node into a summarized continuation. Compaction creates a successor agent that takes over the session. The successor sees only the resulting model context and has no raw memory of the removed work. The summary is a required statefulness update and handoff for that successor. The selected target is where the continuation starts. Every entry after the target leaves the model context, so an anchor near the head removes little. Use root, or the oldest checkpoint whose state the summary can carry, when the context must drop a lot. This changes conversation history only. It does not modify or roll back disk files or external systems.";
 const ContextCompactParams = Type.Object({
     target: Type.String({ description: "Checkpoint name, history node ID, or root to use as the starting point for the summarized continuation. Every entry after this point leaves the model context. An anchor near the head removes little. Use root or the oldest usable checkpoint when the context must drop a lot." }),
-    summary: Type.String({ description: "Handoff summary injected into the summarized continuation. Restore current task/state, decisions/constraints, important external side effects (changed files, processes, browser/tickets/remote state), validation status, source anchors/evidence/open questions likely needed soon, and explicit next step. Do not rely on backupCheckpoint for details needed in the next phase." }),
+    summary: Type.String({ description: "Statefulness update and handoff injected into the summarized continuation for the successor agent. Restore current task and user intent, decisions and constraints, external state and changed files (processes, browser, tickets, remote state), validation status and risks, source anchors and evidence, open questions, and the exact next step. Do not rely on backupCheckpoint for details needed in the next phase." }),
     backupCheckpoint: Type.Optional(Type.String({ description: "Optional checkpoint name to label the current conversation state before compacting. This is only a recovery pointer; the summary must still contain the state needed to continue." })),
 });
 
-const ContextCheckpointDescription = "Create a named anchor by labeling a conversation history node. This does not branch, summarize, or affect external state; it only makes the point easy to find later in timeline or compact target selection.";
+const ContextCheckpointDescription = "Create a named anchor by labeling a conversation history node. A checkpoint is a read-only marker. It does not change the model context, replace the agent, branch, summarize, or affect external state. It marks an anchor for a future handoff in timeline or compact target selection.";
 const ContextCheckpointParams = Type.Object({
     name: Type.String({ description: "Unique <scope>-<phase> name; phase suffixes: start, done (stable result), pivot (change approach), pause, resume. Keep scope consistent within a phase's lifecycle; other names remain ordinary anchors." }),
     target: Type.Optional(Type.String({ description: "Optional history node ID or checkpoint name to label. Defaults to the current meaningful position near the conversation head." })),
@@ -420,6 +420,7 @@ export default function (pi: ExtensionAPI) {
         label: "Context Compact",
         description: ContextCompactDescription,
         promptGuidelines: [
+            "Treat every context change as a handoff to a new agent. Write a complete statefulness update and handoff before every context change. Do not call context_compact with a vague summary.",
             "Use context_timeline before context_compact, then choose the oldest anchor whose state the summary can carry. context_compact removes every entry after its target, so a recent anchor removes little. When a context hint gives a reduction goal or the user asks to reduce context, check the reported usage and call context_compact again to an older anchor or root if the goal is not met.",
         ],
         parameters: ContextCompactParams,

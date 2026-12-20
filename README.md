@@ -104,7 +104,7 @@ This extension adds the `context-management` skill, which guides agents to keep 
    View the active path as a structural map of checkpoints, summaries/compactions, branch points, user turns, and current position. Use it when orientation or compact target selection depends on history shape.
 
 3. **⏪ Compact (`context_compact`)**
-   Compact the conversation after an earlier checkpoint, history node, or `root` into a summarized continuation. The summary should restore the useful state after the target: current task, decisions, external side effects such as changed files or remote updates, validation state, source anchors, and the explicit next step.
+   Compact the conversation after an earlier checkpoint, history node, or `root` into a summarized continuation. Compaction creates a successor agent that sees only the resulting model context. The summary is the statefulness update and handoff for that successor. It should restore the useful state after the target: current task, decisions, external side effects such as changed files or remote updates, validation state, source anchors, and the explicit next step.
 
 ## Development
 
