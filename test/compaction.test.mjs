@@ -786,7 +786,7 @@ test("the first hint fires at 18%, not before it", { timeout: 15000 }, async () 
         assert.match(text, /Reduction goal: 39\.\d% \(aim for 1[01]\.\d% or less\)/);
         assert.match(text, /context_timeline/);
         assert.match(text, /context_compact/);
-        assert.match(text, /judgement on how much to compact/);
+        assert.match(text, /judgement on if, when, and how much to compact/);
         await h.run("after hint", [h.reply("ok")]);
         assert.equal(hintMessagesIn(h.requests.at(-1)).length, 1);
         assert.deepEqual(h.errors, []);
@@ -807,7 +807,7 @@ test("the next hint fires at 30%", { timeout: 15000 }, async () => {
         const hints = hintEntries(h.sm);
         assert.equal(hints.length, 2);
         assert.match(textOf(hints[1].content), /Context hint: 3[01]\.\d% of the window is used/);
-        assert.match(textOf(hints[1].content), /Compact now\./);
+        assert.match(textOf(hints[1].content), /Compact now or soon\./);
         assert.match(textOf(hints[1].content), /You may keep what is important/);
         assert.deepEqual(h.errors, []);
     } finally { await h.dispose(); }
@@ -830,7 +830,7 @@ test("a new hint removes the older hint from the model request", { timeout: 2000
         const visibleHints = hintMessagesIn(latest);
         assert.equal(visibleHints.length, 1, "the model sees only the newest hint");
         assert.match(textOf(visibleHints[0].content), /3[01]\.\d%/);
-        assert.match(textOf(visibleHints[0].content), /Compact now\./);
+        assert.match(textOf(visibleHints[0].content), /Compact now or soon\./);
         assert.deepEqual(h.errors, []);
     } finally { await h.dispose(); }
 });

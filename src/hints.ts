@@ -123,10 +123,10 @@ export function hintText(usage: ContextUsage | undefined): string | undefined {
         "A context change replaces the agent. The summary must include a complete statefulness update and handoff.";
     const tier = hintTier(percent);
     const action = tier === "soft"
-        ? "Consider compacting a finished stretch. Run context_timeline, then call context_compact if a target is useful. " +
-            "A recent anchor removes little. You may use your judgement on how much to compact."
+        ? "Consider compacting a finished stretch. If you are going to compact, run context_timeline, then call context_compact if a target is useful. " +
+            "A recent anchor removes little. You may use your judgement on if, when, and how much to compact."
         : tier === "guided"
-            ? "Compact now. Run context_timeline, then call context_compact to the oldest anchor whose state you can summarize. " +
+            ? "Compact now or soon. Run context_timeline, then call context_compact to the oldest anchor whose state you can summarize. " +
                 "A recent anchor removes little. You may keep what is important."
             : "Compact now, before the next task step. Run context_timeline, then call context_compact to the oldest anchor whose state you can summarize. " +
                 "A recent anchor removes little. Keep only what is absolutely strictly necessary.";
