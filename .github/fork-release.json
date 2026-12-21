@@ -1,0 +1,15 @@
+{
+  "upstream": "ttttmr/pi-context",
+  "upstreamBranch": "main",
+  "tagFormat": "v{version}",
+  "versionFields": [
+    { "path": "package.json", "field": "version" }
+  ],
+  "lockfile": "package-lock.json",
+  "install": "npm ci",
+  "test": "npm test",
+  "build": "",
+  "pack": "",
+  "assets": [],
+  "nodeVersion": "22"
+}
