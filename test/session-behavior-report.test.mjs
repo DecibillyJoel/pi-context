@@ -36,7 +36,7 @@ test('behavior report renders calls without positive usage and exports only safe
         for (const id of ['overview', 'tool-chart', 'context-chart', 'tool-rows', 'compact-list', 'detail']) {
             assert.ok(html.includes(`id="${id}"`));
         }
-        for (const match of html.matchAll(/<script(?: [^>]*)?>([\s\S]*?)<\/script>/g)) {
+        for (const match of html.matchAll(/<script[^>]*>([\s\S]*?)<\/script[^>]*>/gi)) {
             if (!match[0].includes('application/json')) assert.doesNotThrow(() => new Script(match[1]));
         }
         const tools = await readFile(join(output, 'session-tool-calls.csv'), 'utf8');
