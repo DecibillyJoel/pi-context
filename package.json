@@ -1,63 +1,63 @@
 {
-  "name": "pi-context",
-  "version": "2.3.1-fork.1",
-  "description": "Agentic Context Management for Pi",
-  "files": [
-    "src",
-    "skills",
-    "README.md"
-  ],
-  "scripts": {
-    "typecheck": "tsc --noEmit",
-    "analyze:session": "node tools/session-analysis/session-analysis-cli.mjs",
-    "test:live": "node test/live-compaction.mjs",
-    "test:range": "node test/live-range-compaction.mjs",
-    "test:scenarios": "node test/live-scenarios.mjs",
-    "test": "npm run typecheck && rm -rf dist && tsc --declaration false && node --test test/*.test.mjs test/*.test.js"
-  },
-  "keywords": [
-    "pi-agent",
-    "pi-package",
-    "context-management",
-    "context-optimization",
-    "context-compact",
-    "time-travel",
-    "checkpoint",
-    "pi-skill"
-  ],
-  "type": "module",
-  "author": "ttttmr",
-  "license": "MIT",
-  "devDependencies": {
-    "@earendil-works/pi-ai": "^1.2.0",
-    "@earendil-works/pi-coding-agent": "^1.2.0",
-    "@earendil-works/pi-tui": "^1.2.0",
-    "fast-check": "^5.0.1",
-    "typescript": "^5.9.3"
-  },
-  "pi": {
-    "extensions": [
-      "./src/index.ts"
-    ],
-    "skills": [
-      "./skills"
-    ],
-    "image": "https://github.com/ttttmr/pi-context/raw/refs/heads/main/img/context.png"
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/DecibillyJoel/pi-context.git"
-  },
-  "peerDependencies": {
-    "@earendil-works/pi-ai": "*",
-    "@earendil-works/pi-coding-agent": ">=1.2.0",
-    "@earendil-works/pi-tui": "*"
-  },
-  "overrides": {
-    "cross-spawn": "^7.1.2",
-    "undici": "^8.12.4",
-    "ws": "^8.23.0",
-    "semver": "^7.8.6",
-    "minimatch": "^11.0.8"
-  }
+	"name": "pi-context",
+	"version": "2.3.1-fork.2",
+	"description": "Agentic Context Management for Pi",
+	"files": [
+		"src",
+		"skills",
+		"README.md"
+	],
+	"scripts": {
+		"typecheck": "tsc --noEmit",
+		"analyze:session": "node tools/session-analysis/session-analysis-cli.mjs",
+		"test:live": "node test/live-compaction.mjs",
+		"test:range": "node test/live-range-compaction.mjs",
+		"test:scenarios": "node test/live-scenarios.mjs",
+		"test": "npm run typecheck && rm -rf dist && tsc --declaration false && node --test test/*.test.mjs test/*.test.js"
+	},
+	"keywords": [
+		"pi-agent",
+		"pi-package",
+		"context-management",
+		"context-optimization",
+		"context-compact",
+		"time-travel",
+		"checkpoint",
+		"pi-skill"
+	],
+	"type": "module",
+	"author": "ttttmr",
+	"license": "MIT",
+	"devDependencies": {
+		"@earendil-works/pi-ai": "^1.2.0",
+		"@earendil-works/pi-coding-agent": "^1.2.0",
+		"@earendil-works/pi-tui": "^1.2.0",
+		"fast-check": "^5.0.1",
+		"typescript": "^5.9.3"
+	},
+	"pi": {
+		"extensions": [
+			"./src/index.ts"
+		],
+		"skills": [
+			"./skills"
+		],
+		"image": "https://github.com/ttttmr/pi-context/raw/refs/heads/main/img/context.png"
+	},
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/DecibillyJoel/pi-context.git"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-ai": "*",
+		"@earendil-works/pi-coding-agent": ">=1.2.0",
+		"@earendil-works/pi-tui": "*"
+	},
+	"overrides": {
+		"cross-spawn": "^7.1.2",
+		"undici": "^8.12.4",
+		"ws": "^8.23.0",
+		"semver": "^7.8.6",
+		"minimatch": "^11.0.8"
+	}
 }
